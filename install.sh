@@ -1,19 +1,34 @@
 #!/usr/bin/env bash
 # Installs Camera Deck for the current user on Ubuntu/Debian (venv in ~/.local/share/cameradeck).
+# Prefers the distribution's own Python libraries (PySide6, numpy, gphoto2) and only uses PyPI for what apt lacks.
 set -euo pipefail
+trap 'echo; echo "!! install.sh failed at line $LINENO (command: $BASH_COMMAND). See the messages above." >&2' ERR
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PREFIX="$HOME/.local/share/cameradeck"
 
 echo "==> System dependencies (needs sudo)"
-# python3-gphoto2 = Python bindings of libgphoto2 (the driver that talks PTP/IP and USB to the camera); gphoto2 = CLI for debugging
 sudo apt-get update
-sudo apt-get install -y python3 python3-venv python3-pip python3-gphoto2 gphoto2 \
+sudo apt-get install -y python3 python3-venv python3-pip python3-gphoto2 gphoto2 python3-numpy \
     libxcb-cursor0 libxkbcommon-x11-0 libegl1 libgl1 libdbus-1-3 libfontconfig1
 
+# Qt bindings from apt when the release has them (no 150 MB download, matches the system Python)
+HAVE_QT=0
+if apt-cache show python3-pyside6.qtwidgets >/dev/null 2>&1; then
+    sudo apt-get install -y python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets
+    HAVE_QT=1
+fi
+
 echo "==> Virtual environment and package"
-python3 -m venv --system-site-packages "$PREFIX/venv"      # system site packages: the apt python3-gphoto2 is reused
-"$PREFIX/venv/bin/pip" install --upgrade pip
-"$PREFIX/venv/bin/pip" install "$HERE"
+python3 -m venv --system-site-packages "$PREFIX/venv"      # system site packages: apt python3-gphoto2/pyside6/numpy are reused
+PIP="$PREFIX/venv/bin/pip"
+if "$PREFIX/venv/bin/python" -c "import PySide6.QtWidgets, numpy" 2>/dev/null; then
+    echo "   PySide6 and numpy found on the system: installing Camera Deck only"
+    "$PIP" install --no-deps --no-build-isolation "$HERE" || "$PIP" install --no-deps "$HERE"
+else
+    echo "   PySide6 not in the system: downloading it from PyPI (about 150 MB, can take a few minutes)…"
+    "$PIP" install --progress-bar on "$HERE"
+fi
+"$PREFIX/venv/bin/python" -c "import cameradeck, PySide6.QtWidgets; print('   import check OK')"
 
 echo "==> Launcher and icon"
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"
