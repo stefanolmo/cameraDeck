@@ -46,6 +46,7 @@ class FakeCamera:
         FakeCamera.instances.append(self)
 
     def set_port_info(self, p): self.port = p
+    def set_abilities(self, a): self.abilities = a
     def init(self): self.inited = True
     def exit(self): self.exited = True
     def get_summary(self): return "Manufacturer: Nikon Corporation\nModel: Z 50_2\n  Serial Number: 'ABC123'\nDevice Version: 1.01"
@@ -60,6 +61,15 @@ class FakeCamera:
     def file_get(self, folder, name, _t): return CamFile(b"\xff\xd8fullimage")
 
 
+class AbilitiesList:
+    looked_up = None
+    def load(self): pass
+    def lookup_model(self, m):
+        AbilitiesList.looked_up = m
+        return 0
+    def __getitem__(self, i): return "abl0"
+
+
 class PortList:
     last_path = None
     def load(self): pass
@@ -72,7 +82,7 @@ class PortList:
 @pytest.fixture
 def gp():
     FakeCamera.instances.clear()
-    return types.SimpleNamespace(Camera=FakeCamera, PortInfoList=PortList, GPhoto2Error=GPhoto2Error,
+    return types.SimpleNamespace(Camera=FakeCamera, PortInfoList=PortList, CameraAbilitiesList=AbilitiesList, GPhoto2Error=GPhoto2Error,
                                  GP_CAPTURE_IMAGE=0, GP_FILE_TYPE_NORMAL=1)
 
 
@@ -80,11 +90,18 @@ def test_connect_maps_settings_and_port(gp):
     cam = GPhotoCamera("192.168.1.1", gp_module=gp)
     info = cam.connect()
     assert PortList.last_path == "ptpip:192.168.1.1"
+    assert AbilitiesList.looked_up == "PTP/IP Camera" and FakeCamera.instances[0].abilities == "abl0"
     assert info.model == "Z 50_2" and info.serial == "ABC123" and info.firmware == "1.01"
     s = cam.get_settings()
     assert set(s) == {"iso", "shutter", "aperture", "battery", "program"}      # shutterspeed2 resolved, wb etc. absent
     assert s["battery"].readonly and s["program"].readonly and not s["iso"].readonly
     assert s["shutter"].choices == ["1/60", "1/125"]
+
+
+def test_usb_does_not_force_ptpip_driver(gp):
+    AbilitiesList.looked_up = None
+    GPhotoCamera("", gp_module=gp).connect()
+    assert AbilitiesList.looked_up is None
 
 
 def test_port_forms(gp):

@@ -66,6 +66,11 @@ class GPhotoCamera(CameraBackend):
                 pil.load()
                 idx = pil.lookup_path(self.port)
                 self.cam.set_port_info(pil[idx])
+                if self.port.startswith("ptpip:"):
+                    # a network port cannot be auto-detected (error -105 "Unknown model"): the driver must be named
+                    abl = gp.CameraAbilitiesList()
+                    abl.load()
+                    self.cam.set_abilities(abl[abl.lookup_model("PTP/IP Camera")])
             self.cam.init()
             summary = str(self.cam.get_summary())
         except gp.GPhoto2Error as e:
