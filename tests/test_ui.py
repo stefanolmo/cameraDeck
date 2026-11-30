@@ -114,3 +114,19 @@ def test_prefs_persist(tmp_path):
     w2 = MainWindow(QSettings(str(tmp_path / "p.ini"), QSettings.IniFormat))
     assert w2.source_combo.currentData() == "wifi" and w2.address.text() == "10.1.2.3"
     w2.close()
+
+
+def test_splash_paints_and_finishes():
+    from PySide6.QtGui import QImage
+    from cameradeck.splash import H, W, SplashScreen
+    s = SplashScreen("9.9.9", duration_ms=50)
+    done = []
+    s.finished.connect(lambda: done.append(1))
+    for ms in (0, 500, 1500, 2900):                       # every animation phase must paint without raising
+        s.set_time(ms)
+        img = QImage(W, H, QImage.Format_ARGB32)
+        img.fill(0)
+        s.render(img)
+    s.start()
+    assert pump(lambda: done, timeout=3)
+    s.close()

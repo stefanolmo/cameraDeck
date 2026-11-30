@@ -4,6 +4,8 @@ Remote control and **live view** for the **Nikon Z50II** (and, in principle, any
 Same stack and look as [CNC Deck](https://github.com/stefanolmo/cncgrbl): Python 3 + Qt6 (PySide6), dark interface, built-in
 simulator so everything can be developed and tested without hardware.
 
+<p align="center"><img src="docs/splash.png" alt="Camera Deck - splash screen" width="640"></p>
+
 <p align="center"><img src="docs/main.png" alt="Camera Deck - live view on the simulator" width="900"></p>
 
 ## ⚠ Read this first: what is and is not verified
@@ -41,6 +43,7 @@ It prints the model, which settings were found, and whether live view returns JP
 ```bash
 ./install.sh            # venv in ~/.local/share/cameradeck (reuses the apt python3-gphoto2), "cameradeck" launcher, menu entry
 cameradeck --sim        # try everything without a camera
+cameradeck --no-splash  # skip the 3 second splash screen (or CAMERADECK_NO_SPLASH=1)
 cameradeck              # real camera: choose "Wi-Fi (PTP/IP)", address 192.168.1.1, Connect
 ```
 
@@ -77,6 +80,7 @@ with a proprietary protocol.
 pip install -e .[dev]
 python -m pytest        # backend helpers, simulator, controller threads (incl. link loss), fake-gphoto2, timelapse, offscreen UI
 QT_QPA_PLATFORM=offscreen python3 -m cameradeck --screenshot docs/main.png   # regenerate the screenshot
+QT_QPA_PLATFORM=offscreen python3 docs/make_screenshots.py                     # regenerate docs/splash.png
 ```
 
 Architecture: `backend.py` (interface + exposure helpers) → `simulator.py` / `gphoto.py` (implementations) → `controller.py`

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from . import __version__, theme
 from .mainwindow import APP_NAME, MainWindow
+from .splash import SplashScreen
 
 
 def main(argv=None) -> int:
@@ -17,6 +18,7 @@ def main(argv=None) -> int:
     ap.add_argument("--diagnose", metavar="ADDRESS", nargs="?", const="",
                     help="print what the camera exposes through gphoto2 and exit (ADDRESS: IP, 'ptpip:IP', or empty for USB)")
     ap.add_argument("--screenshot", metavar="PNG", help="(development) save a screenshot of the simulator session and exit")
+    ap.add_argument("--no-splash", action="store_true", help="do not show the splash screen (or CAMERADECK_NO_SPLASH=1)")
     ap.add_argument("--version", action="version", version=f"cameradeck {__version__}")
     args = ap.parse_args(argv)
 
@@ -42,8 +44,18 @@ def main(argv=None) -> int:
     app.setFont(f)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
+    use_splash = not (args.no_splash or args.screenshot or os.environ.get("CAMERADECK_NO_SPLASH"))
+    splash = None
+    if use_splash:
+        splash = SplashScreen(__version__)     # 3 s; shown first, the main window is prepared behind it
+        splash.start()
+        app.processEvents()
     w = MainWindow()
-    w.show()
+    if splash is None:
+        w.show()
+    else:
+        splash.finished.connect(w.show)
+        splash.finished.connect(w.raise_)
     if args.sim or args.screenshot:
         w.source_combo.setCurrentIndex(w.source_combo.findData("sim"))
         w.toggle_connection()
