@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cameradeck"
+version = "0.1.0"
+description = "Remote control and live view for Nikon Z cameras (Z50II) over Wi-Fi, with a camera simulator"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["PySide6-Essentials>=6.5", "numpy>=1.24"]
+
+[project.optional-dependencies]
+camera = ["gphoto2>=2.5"]
+dev = ["pytest>=7"]
+
+[project.scripts]
+cameradeck = "cameradeck.__main__:main"
+
+[tool.setuptools]
+packages = ["cameradeck"]
+
+[tool.setuptools.package-data]
+cameradeck = ["cameradeck.svg"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "tests"]
+testpaths = ["tests"]

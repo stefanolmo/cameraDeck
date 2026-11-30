@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Camera Deck
+GenericName=Nikon remote control
+GenericName[it]=Controllo remoto Nikon
+Comment=Live view and remote control of Nikon cameras over Wi-Fi
+Comment[it]=Live view e controllo remoto di fotocamere Nikon via Wi-Fi
+Exec=@EXEC@
+Icon=@ICON@
+Terminal=false
+Categories=Graphics;Photography;
+StartupWMClass=cameradeck

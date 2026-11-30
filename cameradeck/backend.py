@@ -1,0 +1,125 @@
+"""Camera backend interface shared by the real driver (gphoto2 / PTP-IP) and the built-in simulator.
+
+Everything the GUI knows about a camera goes through `CameraBackend`; the GUI never touches gphoto2 directly,
+so the whole application can be developed and tested without a camera (`--sim`).
+"""
+from __future__ import annotations
+
+import abc
+import re
+from dataclasses import dataclass, field
+
+
+class CameraError(Exception):
+    """Any failure talking to the camera (link lost, camera busy, unsupported feature...)."""
+
+
+# Logical setting keys used by the GUI -> label, and which are read-only.
+SETTING_LABELS = {
+    "iso": "ISO",
+    "shutter": "Shutter",
+    "aperture": "Aperture",
+    "wb": "White balance",
+    "expcomp": "Exp. comp.",
+    "quality": "Image quality",
+    "focusmode": "Focus mode",
+    "program": "Mode",
+    "battery": "Battery",
+}
+READONLY = {"program", "battery"}
+EXPOSURE_KEYS = ("shutter", "aperture", "iso", "expcomp")
+
+
+@dataclass
+class Setting:
+    key: str
+    value: str = ""
+    choices: list[str] = field(default_factory=list)
+    readonly: bool = False
+
+    @property
+    def label(self) -> str:
+        return SETTING_LABELS.get(self.key, self.key)
+
+
+@dataclass
+class CameraInfo:
+    model: str
+    serial: str = ""
+    firmware: str = ""
+    transport: str = ""
+
+
+class CameraBackend(abc.ABC):
+    """One connected (or connectable) camera. All methods are blocking; the controller calls them from one worker thread."""
+
+    name = "backend"
+
+    @abc.abstractmethod
+    def connect(self) -> CameraInfo: ...
+
+    @abc.abstractmethod
+    def disconnect(self) -> None: ...
+
+    @abc.abstractmethod
+    def preview(self) -> bytes:
+        """One live view frame as JPEG bytes."""
+
+    @abc.abstractmethod
+    def get_settings(self) -> dict[str, Setting]: ...
+
+    @abc.abstractmethod
+    def set_setting(self, key: str, value: str) -> None: ...
+
+    @abc.abstractmethod
+    def capture(self, dest_dir: str | None) -> str | None:
+        """Take a picture. With `dest_dir` the file is downloaded there and its path returned;
+        with None it stays on the camera card and None is returned."""
+
+    @abc.abstractmethod
+    def autofocus(self) -> None: ...
+
+    def set_live_view(self, on: bool) -> None:
+        """Hook for cameras that must be told to start/stop the live view stream."""
+
+
+# ---------------------------------------------------------------------------------------------------- exposure helpers
+def parse_shutter(s: str) -> float | None:
+    """'1/125' -> 0.008, '0.5' / '0.5s' -> 0.5, '2"' -> 2.0. None for 'Bulb', 'Time' and unparsable values."""
+    s = s.strip().lower().replace('"', "").replace("s", "").strip()
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", s)
+    if m:
+        d = float(m.group(2))
+        return float(m.group(1)) / d if d else None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def parse_number(s: str) -> float | None:
+    """'f/5.6' -> 5.6, '+0.7' -> 0.7, 'ISO 400' -> 400. None if there is no number."""
+    m = re.search(r"[-+]?\d+(?:\.\d+)?", s.replace(",", "."))
+    return float(m.group(0)) if m else None
+
+
+def nearest_choice(choices: list[str], target: float) -> str | None:
+    """The choice whose numeric value is closest to `target` (used by exposure bracketing)."""
+    best, best_d = None, 1e9
+    for c in choices:
+        v = parse_number(c)
+        if v is not None and abs(v - target) < best_d:
+            best, best_d = c, abs(v - target)
+    return best
+
+
+def step_choice(choices: list[str], current: str, delta: int) -> str | None:
+    """Neighbouring entry of `current` in `choices` (wheel / +/- buttons). Does not wrap around."""
+    if not choices:
+        return None
+    try:
+        i = choices.index(current)
+    except ValueError:
+        return choices[0]
+    j = min(max(i + delta, 0), len(choices) - 1)
+    return choices[j]

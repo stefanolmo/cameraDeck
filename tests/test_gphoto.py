@@ -1,0 +1,135 @@
+"""The gphoto2 backend against a fake `gphoto2` module (no camera needed): checks config-name resolution,
+reading/setting values, port selection, live view and capture/download logic."""
+import types
+
+import pytest
+
+from cameradeck.backend import CameraError
+from cameradeck.gphoto import GPhotoCamera, diagnose
+
+
+class GPhoto2Error(Exception):
+    pass
+
+
+class Widget:
+    def __init__(self, value, choices=(), ro=False):
+        self.value, self.choices, self.ro = value, list(choices), ro
+
+    def get_value(self): return self.value
+    def set_value(self, v):
+        if self.ro: raise GPhoto2Error("read only")
+        if self.choices and v not in self.choices: raise GPhoto2Error("bad choice")
+        self.value = v
+    def count_choices(self): return len(self.choices)
+    def get_choice(self, i): return self.choices[i]
+    def get_readonly(self): return self.ro
+
+
+class CamFile:
+    def __init__(self, data): self.data = data
+    def get_data_and_size(self): return memoryview(self.data)
+    def save(self, path): open(path, "wb").write(self.data)
+
+
+class FakeCamera:
+    instances = []
+
+    def __init__(self):
+        self.cfg = {"iso": Widget("400", ["100", "400", "800"]), "shutterspeed2": Widget("1/125", ["1/60", "1/125"]),
+                    "f-number": Widget("f/5.6", ["f/4", "f/5.6"]), "batterylevel": Widget("80%", ro=True),
+                    "expprogram": Widget("M", ro=True), "viewfinder": Widget(0), "capturetarget": Widget("Memory card", ["Internal RAM", "Memory card"]),
+                    "autofocusdrive": Widget(0)}
+        self.port = None
+        self.inited = self.exited = False
+        self.captures = 0
+        FakeCamera.instances.append(self)
+
+    def set_port_info(self, p): self.port = p
+    def init(self): self.inited = True
+    def exit(self): self.exited = True
+    def get_summary(self): return "Manufacturer: Nikon Corporation\nModel: Z 50_2\n  Serial Number: 'ABC123'\nDevice Version: 1.01"
+    def get_single_config(self, name):
+        if name not in self.cfg: raise GPhoto2Error("not found")
+        return self.cfg[name]
+    def set_single_config(self, name, w): self.cfg[name] = w
+    def capture_preview(self): return CamFile(b"\xff\xd8preview\xff\xd9")
+    def capture(self, _kind):
+        self.captures += 1
+        return types.SimpleNamespace(folder="/store_00010001/DCIM/100NCZ_2", name=f"DSC_{self.captures:04d}.JPG")
+    def file_get(self, folder, name, _t): return CamFile(b"\xff\xd8fullimage")
+
+
+class PortList:
+    last_path = None
+    def load(self): pass
+    def lookup_path(self, p):
+        PortList.last_path = p
+        return 0
+    def __getitem__(self, i): return "port0"
+
+
+@pytest.fixture
+def gp():
+    FakeCamera.instances.clear()
+    return types.SimpleNamespace(Camera=FakeCamera, PortInfoList=PortList, GPhoto2Error=GPhoto2Error,
+                                 GP_CAPTURE_IMAGE=0, GP_FILE_TYPE_NORMAL=1)
+
+
+def test_connect_maps_settings_and_port(gp):
+    cam = GPhotoCamera("192.168.1.1", gp_module=gp)
+    info = cam.connect()
+    assert PortList.last_path == "ptpip:192.168.1.1"
+    assert info.model == "Z 50_2" and info.serial == "ABC123" and info.firmware == "1.01"
+    s = cam.get_settings()
+    assert set(s) == {"iso", "shutter", "aperture", "battery", "program"}      # shutterspeed2 resolved, wb etc. absent
+    assert s["battery"].readonly and s["program"].readonly and not s["iso"].readonly
+    assert s["shutter"].choices == ["1/60", "1/125"]
+
+
+def test_port_forms(gp):
+    assert GPhotoCamera("", gp_module=gp).port == ""
+    assert GPhotoCamera("ptpip:10.0.0.5", gp_module=gp).port == "ptpip:10.0.0.5"
+    assert GPhotoCamera("usb:001,004", gp_module=gp).port == "usb:001,004"
+
+
+def test_set_setting_and_errors(gp):
+    cam = GPhotoCamera("", gp_module=gp)
+    cam.connect()
+    cam.set_setting("iso", "800")
+    assert cam.get_settings()["iso"].value == "800"
+    with pytest.raises(CameraError):
+        cam.set_setting("iso", "9999")
+    with pytest.raises(CameraError):
+        cam.set_setting("wb", "Auto")                   # not available on this body
+
+
+def test_live_view_capture_and_download(gp, tmp_path):
+    cam = GPhotoCamera("", gp_module=gp)
+    cam.connect()
+    cam.set_live_view(True)
+    assert FakeCamera.instances[0].cfg["viewfinder"].value == 1
+    assert cam.preview().startswith(b"\xff\xd8")
+    p = cam.capture(str(tmp_path))
+    assert p.endswith("DSC_0001.JPG") and open(p, "rb").read().startswith(b"\xff\xd8")
+    assert FakeCamera.instances[0].cfg["capturetarget"].value == "Internal RAM"
+    assert FakeCamera.instances[0].cfg["viewfinder"].value == 1          # live view restored after the shot
+    assert cam.capture(None) is None
+    assert FakeCamera.instances[0].cfg["capturetarget"].value == "Memory card"
+    cam.autofocus()
+    cam.disconnect()
+    assert FakeCamera.instances[0].exited
+
+
+def test_connect_failure_is_camera_error(gp):
+    def bad_init(self): raise GPhoto2Error("Could not claim the USB device")
+    gp.Camera = type("C", (FakeCamera,), {"init": bad_init})
+    with pytest.raises(CameraError, match="cannot connect"):
+        GPhotoCamera("", gp_module=gp).connect()
+
+
+def test_diagnose_text(gp, monkeypatch):
+    import cameradeck.gphoto as g
+    monkeypatch.setattr(g, "_load_gp", lambda: gp)
+    out = diagnose("192.168.1.1")
+    assert "Z 50_2" in out and "live view: OK" in out and "not available on this body/driver" in out

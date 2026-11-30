@@ -1,0 +1,111 @@
+import os
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from cameradeck.controller import CameraController
+from cameradeck.simulator import SimulatedCamera
+from helpers import pump
+
+
+@pytest.fixture
+def ctl():
+    QApplication.instance() or QApplication([])
+    c = CameraController()
+    log = {"frames": 0, "caps": [], "settings": None, "msgs": [], "disc": None, "busy": []}
+    c.frame.connect(lambda _i: log.__setitem__("frames", log["frames"] + 1))
+    c.captured.connect(lambda p: log["caps"].append(p))
+    c.settings.connect(lambda s: log.__setitem__("settings", s))
+    c.message.connect(lambda t, k: log["msgs"].append((t, k)))
+    c.disconnected.connect(lambda r: log.__setitem__("disc", r))
+    c.busy.connect(log["busy"].append)
+    c.log = log
+    yield c
+    c.disconnect_camera()
+    c.wait()
+
+
+def start(c, **kw):
+    c.connect_camera(lambda: SimulatedCamera(fps=500, **kw))
+    assert pump(lambda: c.is_connected and c.log["settings"])
+
+
+def test_live_view_frames_and_settings(ctl):
+    start(ctl)
+    ctl.set_live_view(True)
+    assert pump(lambda: ctl.log["frames"] > 5)
+    ctl.set_setting("iso", "3200")
+    assert pump(lambda: ctl.log["settings"]["iso"].value == "3200")
+
+
+def test_capture_downloads_file(ctl, tmp_path):
+    start(ctl)
+    ctl.capture(str(tmp_path))
+    assert pump(lambda: ctl.log["caps"])
+    assert os.path.exists(ctl.log["caps"][0])
+    assert ctl.log["busy"][:2] == [True, False]
+    ctl.capture(None)
+    assert pump(lambda: len(ctl.log["caps"]) == 2 and ctl.log["caps"][1] == "")
+
+
+def test_bracketing_restores_exposure(ctl, tmp_path):
+    start(ctl)
+    ctl.set_setting("expcomp", "+0.3")
+    ctl.bracket(str(tmp_path), [-1.0, 0.0, 1.0])
+    assert pump(lambda: len(ctl.log["caps"]) == 3)
+    assert pump(lambda: ctl.log["settings"]["expcomp"].value == "+0.3")
+    # the three files exist and were shot at different exposures -> different sizes
+    sizes = {os.path.getsize(p) for p in ctl.log["caps"]}
+    assert len(sizes) == 3
+
+
+def test_bad_value_reports_error_but_stays_connected(ctl):
+    start(ctl)
+    ctl.set_setting("iso", "999")
+    assert pump(lambda: any(k == "error" for _, k in ctl.log["msgs"]))
+    assert ctl.is_connected
+
+
+def test_link_loss_ends_in_disconnect(ctl, monkeypatch):
+    monkeypatch.setattr("cameradeck.controller.RECONNECT_TRIES", 1)
+    n = {"i": 0}
+
+    def factory():
+        n["i"] += 1
+        return SimulatedCamera(fps=500, fail_after=3 if n["i"] == 1 else 0)   # the reconnected camera is dead too
+
+    ctl.connect_camera(factory)
+    assert pump(lambda: ctl.is_connected)
+    ctl.set_live_view(True)
+    assert pump(lambda: ctl.log["disc"] == "connection lost", timeout=20)
+
+
+def test_link_loss_then_successful_reconnect(ctl, monkeypatch):
+    n = {"i": 0}
+
+    def factory():
+        n["i"] += 1
+        return SimulatedCamera(fps=500, fail_after=3 if n["i"] == 1 else None)
+
+    ctl.connect_camera(factory)
+    assert pump(lambda: ctl.is_connected)
+    ctl.set_live_view(True)
+    assert pump(lambda: any(t == "reconnected" for t, _ in ctl.log["msgs"]), timeout=20)
+    f0 = ctl.log["frames"]
+    assert pump(lambda: ctl.log["frames"] > f0 + 5)
+    assert ctl.is_connected and ctl.log["disc"] is None
+
+
+def test_connect_failure_reports_reason():
+    QApplication.instance() or QApplication([])
+    from cameradeck.backend import CameraError
+    c = CameraController()
+    out = []
+    c.disconnected.connect(out.append)
+
+    def boom():
+        raise CameraError("no route to host")
+
+    c.connect_camera(boom)
+    assert pump(lambda: out)
+    assert out == ["no route to host"] and not c.is_connected
