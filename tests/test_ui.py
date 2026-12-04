@@ -130,3 +130,14 @@ def test_splash_paints_and_finishes():
     s.start()
     assert pump(lambda: done, timeout=3)
     s.close()
+
+
+def test_row_shows_pretty_text_but_sends_raw(win):
+    from cameradeck.backend import Setting
+    row = win.rows["shutter"]
+    row.update_from(Setting("shutter", "0.0012s", ["0.0010s", "0.0012s", "0.0015s"]))
+    assert [row.combo.itemText(i) for i in range(3)] == ["1/1000", "1/800", "1/640"]
+    got = []
+    row.changed.connect(lambda k, v: got.append((k, v)))
+    row.plus.click()
+    assert got == [("shutter", "0.0015s")] and row.combo.currentText() == "1/640"

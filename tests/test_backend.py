@@ -1,6 +1,6 @@
 import pytest
 
-from cameradeck.backend import nearest_choice, parse_number, parse_shutter, step_choice
+from cameradeck.backend import nearest_choice, parse_number, parse_shutter, pretty_value, step_choice
 from cameradeck.simulator import EXPCOMPS, SimulatedCamera, exposure_gain
 from cameradeck.backend import CameraError
 
@@ -66,3 +66,17 @@ def test_overexposed_sim_clips():
     cam.set_setting("expcomp", "0")
     _, hi0, _ = histogram(image_to_rgb(QImage.fromData(cam.preview()), 160))
     assert hi > hi0 + 10
+
+
+def test_pretty_values_from_a_real_z50ii():
+    # values as reported by the Z50II through gphoto2 (see README: `cameradeck --diagnose` output)
+    assert pretty_value("shutter", "0.0012s") == "1/800"
+    assert pretty_value("shutter", "0.0125s") == "1/80"
+    assert pretty_value("shutter", "0.5s") == "0.5s"
+    assert pretty_value("shutter", "2s") == "2s"
+    assert pretty_value("shutter", "1/125") == "1/125"
+    assert pretty_value("shutter", "Bulb") == "Bulb"
+    assert pretty_value("expcomp", "0.666") == "+0.7"
+    assert pretty_value("expcomp", "-1.333") == "-1.3"
+    assert pretty_value("expcomp", "0") == "0"
+    assert pretty_value("iso", "2000") == "2000"

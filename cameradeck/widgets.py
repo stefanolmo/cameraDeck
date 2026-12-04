@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QPlainTex
                                QVBoxLayout, QWidget)
 
 from . import theme
-from .backend import Setting, step_choice
+from .backend import Setting, pretty_value, step_choice
 from .theme import icon
 
 
@@ -79,27 +79,37 @@ class SettingRow(QWidget):
         lay.addWidget(self.plus)
         self.minus.clicked.connect(lambda: self._step(-1))
         self.plus.clicked.connect(lambda: self._step(1))
-        self.combo.activated.connect(lambda i: self.changed.emit(self.key, self.combo.itemText(i)))
+        self.combo.activated.connect(lambda i: self.changed.emit(self.key, self.combo.itemData(i)))
         self._value = ""
 
+    def _raw(self) -> list[str]:
+        return [self.combo.itemData(i) for i in range(self.combo.count())]
+
     def _step(self, d: int) -> None:
-        items = [self.combo.itemText(i) for i in range(self.combo.count())]
-        v = step_choice(items, self.combo.currentText(), d)
-        if v is not None and v != self.combo.currentText():
-            self.combo.setCurrentText(v)
+        raw = self._raw()
+        v = step_choice(raw, self.combo.currentData(), d)
+        if v is not None and v != self.combo.currentData():
+            self.combo.setCurrentIndex(raw.index(v))
             self.changed.emit(self.key, v)
 
     def update_from(self, s: Setting | None) -> None:
-        """Mirror the camera's state without emitting `changed` (it would echo back to the camera)."""
+        """Mirror the camera's state without emitting `changed` (it would echo back to the camera).
+        The combo shows readable text but keeps the camera's own string as item data."""
         self.setEnabled(s is not None)
         if s is None:
             return
         self._value = s.value
+        choices = s.choices or [s.value]
         self.combo.blockSignals(True)
-        if [self.combo.itemText(i) for i in range(self.combo.count())] != (s.choices or [s.value]):
+        if self._raw() != choices:
             self.combo.clear()
-            self.combo.addItems(s.choices or [s.value])
-        self.combo.setCurrentText(s.value)
+            for c in choices:
+                self.combo.addItem(pretty_value(self.key, c), c)
+        if s.value in choices:
+            self.combo.setCurrentIndex(choices.index(s.value))
+        else:                                                   # current value is not in the list: show it anyway
+            self.combo.addItem(pretty_value(self.key, s.value), s.value)
+            self.combo.setCurrentIndex(self.combo.count() - 1)
         self.combo.blockSignals(False)
         ro = s.readonly
         self.combo.setEnabled(not ro)

@@ -6,6 +6,7 @@ so the whole application can be developed and tested without a camera (`--sim`).
 from __future__ import annotations
 
 import abc
+import math
 import re
 from dataclasses import dataclass, field
 
@@ -123,3 +124,27 @@ def step_choice(choices: list[str], current: str, delta: int) -> str | None:
         return choices[0]
     j = min(max(i + delta, 0), len(choices) - 1)
     return choices[j]
+
+
+# ---------------------------------------------------------------------------------------------------- display helpers
+_STD_DENOMS = [8000, 6400, 5000, 4000, 3200, 2500, 2000, 1600, 1250, 1000, 800, 640, 500, 400, 320, 250, 200, 160,
+               125, 100, 80, 60, 50, 40, 30, 25, 20, 15, 13, 10, 8, 6, 5, 4, 3]
+
+
+def pretty_value(key: str, raw: str) -> str:
+    """Human-readable form of a camera value; the raw string is what gets sent back to the camera.
+    Nikon bodies report the shutter as '0.0012s' (= 1/800) and exposure compensation as '0.666' (= +0.7 EV)."""
+    if key == "shutter":
+        t = parse_shutter(raw)
+        if t is None or t <= 0:
+            return raw
+        if t < 0.3:
+            n = min(_STD_DENOMS, key=lambda d: abs(math.log(d * t)))      # nearest 1/3-stop value, in log space
+            return f"1/{n}"
+        return f"{t:.1f}s" if t < 1 else f"{t:g}s"
+    if key == "expcomp":
+        v = parse_number(raw)
+        if v is None:
+            return raw
+        return "0" if abs(v) < 0.05 else f"{v:+.1f}"
+    return raw
