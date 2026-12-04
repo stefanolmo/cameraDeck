@@ -48,6 +48,7 @@ class GPhotoCamera(CameraBackend):
         self.cam = None
         self._names: dict[str, str] = {}                         # logical key -> config name that exists on this body
         self._live = False
+        self.generic_driver = False                             # True if the model-specific driver was missing
 
     @property
     def port(self) -> str:
@@ -57,21 +58,38 @@ class GPhotoCamera(CameraBackend):
         return a if ":" in a else f"ptpip:{a}"
 
     # ---------------------------------------------------------------------------------------------------- connection
+    def _open(self, generic_usb: bool = False):
+        """Create and init a gphoto2 Camera. `generic_usb` names the generic PTP-class driver explicitly."""
+        gp = self.gp
+        cam = gp.Camera()
+        if self.port:
+            pil = gp.PortInfoList()
+            pil.load()
+            cam.set_port_info(pil[pil.lookup_path(self.port)])
+            if self.port.startswith("ptpip:"):
+                # a network port cannot be auto-detected (error -105 "Unknown model"): the driver must be named
+                abl = gp.CameraAbilitiesList()
+                abl.load()
+                cam.set_abilities(abl[abl.lookup_model("PTP/IP Camera")])
+        elif generic_usb:
+            abl = gp.CameraAbilitiesList()
+            abl.load()
+            cam.set_abilities(abl[abl.lookup_model("USB PTP Class Camera")])
+        cam.init()
+        return cam
+
     def connect(self) -> CameraInfo:
         gp = self.gp
         try:
-            self.cam = gp.Camera()
-            if self.port:
-                pil = gp.PortInfoList()
-                pil.load()
-                idx = pil.lookup_path(self.port)
-                self.cam.set_port_info(pil[idx])
-                if self.port.startswith("ptpip:"):
-                    # a network port cannot be auto-detected (error -105 "Unknown model"): the driver must be named
-                    abl = gp.CameraAbilitiesList()
-                    abl.load()
-                    self.cam.set_abilities(abl[abl.lookup_model("PTP/IP Camera")])
-            self.cam.init()
+            try:
+                self.cam = self._open()
+            except gp.GPhoto2Error as e:
+                if self.port or getattr(e, "code", None) != -105:
+                    raise
+                # "Unknown model": this libgphoto2 is older than the camera (common on Raspberry Pi OS). Every PTP camera
+                # also matches the generic PTP-class driver, which supports capture, preview and config.
+                self.cam = self._open(generic_usb=True)
+                self.generic_driver = True
             summary = str(self.cam.get_summary())
         except gp.GPhoto2Error as e:
             self.cam = None

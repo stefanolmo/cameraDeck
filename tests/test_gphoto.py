@@ -9,7 +9,9 @@ from cameradeck.gphoto import GPhotoCamera, diagnose
 
 
 class GPhoto2Error(Exception):
-    pass
+    def __init__(self, msg="", code=-1):
+        super().__init__(msg)
+        self.code = code
 
 
 class Widget:
@@ -63,9 +65,11 @@ class FakeCamera:
 
 class AbilitiesList:
     looked_up = None
+    models = []
     def load(self): pass
     def lookup_model(self, m):
         AbilitiesList.looked_up = m
+        AbilitiesList.models.append(m)
         return 0
     def __getitem__(self, i): return "abl0"
 
@@ -150,3 +154,32 @@ def test_diagnose_text(gp, monkeypatch):
     monkeypatch.setattr(g, "_load_gp", lambda: gp)
     out = diagnose("192.168.1.1")
     assert "Z 50_2" in out and "live view: OK" in out and "not available on this body/driver" in out
+
+
+def test_old_libgphoto2_falls_back_to_generic_ptp_driver(gp):
+    """Raspberry Pi OS ships a libgphoto2 that does not know the Z50II: -105 on USB -> retry with 'USB PTP Class Camera'."""
+    AbilitiesList.models.clear()
+
+    class OldLibCamera(FakeCamera):
+        def init(self):
+            if not hasattr(self, "abilities"):
+                raise GPhoto2Error("Unknown model", -105)
+            self.inited = True
+
+    gp.Camera = OldLibCamera
+    cam = GPhotoCamera("", gp_module=gp)
+    info = cam.connect()
+    assert AbilitiesList.models == ["USB PTP Class Camera"] and cam.generic_driver
+    assert info.model == "Z 50_2" and "iso" in cam.get_settings()
+
+
+def test_other_usb_errors_do_not_trigger_the_fallback(gp):
+    AbilitiesList.models.clear()
+
+    class Busy(FakeCamera):
+        def init(self): raise GPhoto2Error("Could not claim the USB device", -53)
+
+    gp.Camera = Busy
+    with pytest.raises(CameraError, match="claim"):
+        GPhotoCamera("", gp_module=gp).connect()
+    assert AbilitiesList.models == []
