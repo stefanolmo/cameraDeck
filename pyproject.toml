@@ -17,6 +17,7 @@ dev = ["pytest>=7"]
 
 [project.scripts]
 cameradeck = "cameradeck.__main__:main"
+cameradeck-server = "cameradeck.server:main"
 
 [tool.setuptools]
 packages = ["cameradeck"]

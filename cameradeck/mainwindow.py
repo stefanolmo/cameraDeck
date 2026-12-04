@@ -20,8 +20,9 @@ from .timelapse import Intervalometer
 from .widgets import Card, Console, SettingRow, StateBadge
 
 APP_NAME = "Camera Deck"
-SOURCES = [("Simulator", "sim"), ("Wi-Fi (PTP/IP)", "wifi"), ("USB cable", "usb")]
+SOURCES = [("Simulator", "sim"), ("USB cable", "usb"), ("Raspberry Pi bridge", "bridge"), ("Wi-Fi (PTP/IP)", "wifi")]
 DEFAULT_ADDRESS = "192.168.1.1"       # the camera's own access point
+DEFAULT_BRIDGE = "raspberrypi.local:8080"
 ROWS = [("shutter", "Shutter"), ("aperture", "Aperture"), ("iso", "ISO"), ("expcomp", "Exp. comp."),
         ("wb", "White balance"), ("quality", "Quality"), ("focusmode", "Focus mode"), ("program", "Mode")]
 
@@ -56,6 +57,8 @@ class MainWindow(QMainWindow):
         self._self_timer = QTimer(self, interval=1000)
         self._self_timer.timeout.connect(self._self_timer_tick)
         self._sim_factory = None                      # tests can inject a custom simulator here
+        self._src: str | None = None                  # source currently shown in the toolbar
+        self._addr = {"wifi": DEFAULT_ADDRESS, "bridge": DEFAULT_BRIDGE}   # last address typed for each source
 
         self._build_toolbar()
         self._build_central()
@@ -82,12 +85,18 @@ class MainWindow(QMainWindow):
         self.address.setFixedWidth(150)
         self.address.setPlaceholderText("camera IP address")
         self.address.setToolTip("Camera IP address (in the camera's own Wi-Fi network it is normally 192.168.1.1)")
+        self.token = QLineEdit()
+        self.token.setEchoMode(QLineEdit.Password)
+        self.token.setFixedWidth(120)
+        self.token.setPlaceholderText("token")
+        self.token.setToolTip("Shared secret printed by the bridge (cameradeck-server --token / /etc/cameradeck/token)")
         self.connect_btn = QPushButton(" Connect")
         self.connect_btn.setObjectName("primary")
         self.connect_btn.setIcon(icon("plug", "#04211d"))
         self.connect_btn.setMinimumWidth(120)
         tb.addWidget(self.source_combo)
         tb.addWidget(self.address)
+        self._token_action = tb.addWidget(self.token)
         tb.addWidget(self.connect_btn)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -301,7 +310,7 @@ class MainWindow(QMainWindow):
         c.message.connect(self.console.append)
         c.fps.connect(lambda f: setattr(self.view, "fps", f))
         self.connect_btn.clicked.connect(self.toggle_connection)
-        self.source_combo.currentIndexChanged.connect(self._refresh_ui)
+        self.source_combo.currentIndexChanged.connect(self._on_source_changed)
         self.shoot_btn.clicked.connect(self.shoot)
         self.af_btn.clicked.connect(self.autofocus)
         self.live_btn.toggled.connect(self._toggle_live)
@@ -321,9 +330,12 @@ class MainWindow(QMainWindow):
     # ================================================================================================ preferences
     def _load_prefs(self) -> None:
         q = self.qs
+        self._addr = {"wifi": q.value("address_wifi", q.value("address", DEFAULT_ADDRESS)),
+                      "bridge": q.value("address_bridge", DEFAULT_BRIDGE)}
+        self.token.setText(q.value("token", ""))
         i = self.source_combo.findData(q.value("source", "sim"))
         self.source_combo.setCurrentIndex(max(0, i))
-        self.address.setText(q.value("address", DEFAULT_ADDRESS))
+        self._on_source_changed()
         self.save_dir = q.value("save_dir", default_save_dir())
         self.download_chk.setChecked(str(q.value("download", "true")).lower() == "true")
         self.grid_combo.setCurrentIndex(int(q.value("grid", 1)))
@@ -332,12 +344,25 @@ class MainWindow(QMainWindow):
     def _save_prefs(self) -> None:
         q = self.qs
         q.setValue("source", self.source_combo.currentData())
-        q.setValue("address", self.address.text())
+        if self._src in self._addr:
+            self._addr[self._src] = self.address.text()
+        q.setValue("address_wifi", self._addr["wifi"])
+        q.setValue("address_bridge", self._addr["bridge"])
+        q.setValue("token", self.token.text())
         q.setValue("save_dir", self.save_dir)
         q.setValue("download", self.download_chk.isChecked())
         q.setValue("grid", self.grid_combo.currentIndex())
 
     # ================================================================================================ connection
+    def _on_source_changed(self) -> None:
+        new = self.source_combo.currentData()
+        if self._src in self._addr:
+            self._addr[self._src] = self.address.text()          # remember what was typed for the source we leave
+        self._src = new
+        self.address.setText(self._addr.get(new, ""))
+        self.address.setPlaceholderText({"wifi": "camera IP address", "bridge": "pi-address[:port]"}.get(new, ""))
+        self._refresh_ui()
+
     @property
     def connected(self) -> bool:
         return self.cam.is_connected
@@ -349,6 +374,10 @@ class MainWindow(QMainWindow):
                 return self._sim_factory
             from .simulator import SimulatedCamera
             return SimulatedCamera
+        if src == "bridge":
+            from .remote import RemoteCamera
+            tok = self.token.text().strip()
+            return lambda: RemoteCamera(addr, tok)
         from .gphoto import GPhotoCamera
         return lambda: GPhotoCamera(addr if src == "wifi" else "")
 
@@ -560,7 +589,7 @@ class MainWindow(QMainWindow):
         msg = ""
         if t is not None and iv < t + 1.0:
             msg = f"Interval is too close to the exposure time ({sh.value} s): shots will be skipped."
-        elif self.source_combo.currentData() == "wifi" and self.download_chk.isChecked() and iv < 5:
+        elif self.source_combo.currentData() in ("wifi", "bridge") and self.download_chk.isChecked() and iv < 5:
             msg = "Over Wi-Fi each download takes a few seconds: prefer ≥ 5 s, or switch off 'Download pictures'."
         self.tl_hint.setText(msg)
 
@@ -568,7 +597,10 @@ class MainWindow(QMainWindow):
     def _refresh_ui(self) -> None:
         ok = self.connected
         src = self.source_combo.currentData()
-        self.address.setEnabled(src == "wifi" and not ok and not self.connecting)
+        net = src in ("wifi", "bridge")
+        self.address.setEnabled(net and not ok and not self.connecting)
+        self.token.setEnabled(src == "bridge" and not ok and not self.connecting)
+        self._token_action.setVisible(src == "bridge")
         self.source_combo.setEnabled(not ok and not self.connecting)
         self.connect_btn.setText(" Disconnect" if ok else (" Connecting…" if self.connecting else " Connect"))
         self.connect_btn.setEnabled(not self.connecting)

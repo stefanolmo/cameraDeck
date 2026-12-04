@@ -1,0 +1,240 @@
+"""Camera bridge server: runs on the machine the camera is plugged into (e.g. a Raspberry Pi) and exposes it over HTTP.
+
+Python standard library only (plus python3-gphoto2 for a real camera): no Qt, nothing to compile, light enough for a
+Raspberry Pi 3A+. Camera Deck connects to it with the "Raspberry Pi bridge" source (`remote.py`).
+
+    python3 -m cameradeck.server --port 8080 --token-file /etc/cameradeck/token
+
+API (JSON unless noted; every request needs `Authorization: Bearer <token>` when a token is set)
+    GET  /api/info        {"api": 1, "model", "serial", "firmware", "transport"}   (connects to the camera if needed)
+    GET  /api/settings    {key: {"value", "choices", "readonly"}}
+    POST /api/settings    {"key", "value"}
+    GET  /api/preview     one live view frame (image/jpeg)
+    POST /api/capture     {"download": bool}  -> the picture (application/octet-stream, X-Filename) or {"stored": true}
+    POST /api/autofocus
+    POST /api/liveview    {"on": bool}
+
+One lock serialises all camera access (libgphoto2 is not thread-safe). If the camera disappears (cable pulled, camera
+off) the next request reconnects. Errors come back as HTTP 502 with {"error": "..."}.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import hmac
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Callable
+
+from .backend import CameraBackend, CameraError
+
+API_VERSION = 1
+MAX_BODY = 64 * 1024
+
+
+class Bridge:
+    """Owns the camera connection; every operation goes through `call` so access is serialised and self-healing."""
+
+    def __init__(self, factory: Callable[[], CameraBackend]):
+        self.factory = factory
+        self.lock = threading.RLock()
+        self.cam: CameraBackend | None = None
+        self.info = None
+
+    def _ensure(self) -> CameraBackend:
+        if self.cam is None:
+            cam = self.factory()
+            self.info = cam.connect()
+            self.cam = cam
+        return self.cam
+
+    def _drop(self) -> None:
+        cam, self.cam = self.cam, None
+        if cam is not None:
+            try:
+                cam.disconnect()
+            except Exception:
+                pass
+
+    def call(self, fn: Callable[[CameraBackend], object]):
+        with self.lock:
+            cam = self._ensure()
+            try:
+                return fn(cam)
+            except CameraError:
+                try:                                  # was it just a refused command, or is the camera gone?
+                    cam.get_settings()
+                except CameraError:
+                    self._drop()
+                raise
+
+    def close(self) -> None:
+        with self.lock:
+            self._drop()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"                     # keep-alive: one TCP connection for the whole live view
+    server_version = "CameraDeckBridge/1"
+
+    def log_message(self, fmt, *args):
+        if getattr(self.server, "verbose", False):
+            sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    # ---- plumbing
+    def _send(self, status: int, body: bytes, ctype: str = "application/json", headers: dict | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, status: int = 200) -> None:
+        self._send(status, json.dumps(obj).encode())
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_BODY:
+            raise ValueError("request too large")
+        raw = self.rfile.read(n) if n else b""
+        data = json.loads(raw) if raw else {}
+        if not isinstance(data, dict):
+            raise ValueError("JSON object expected")
+        return data
+
+    def _authorised(self) -> bool:
+        tok = self.server.token
+        if not tok:
+            return True
+        got = self.headers.get("Authorization", "")
+        return hmac.compare_digest(got.encode(), f"Bearer {tok}".encode())
+
+    def _dispatch(self, method: str) -> None:
+        try:
+            body = self._body() if method == "POST" else {}      # always consume the body: keeps the connection in sync
+            if not self._authorised():
+                return self._json({"error": "invalid or missing token"}, 401)
+            route = getattr(self, "_" + method.lower() + "_" + self.path.split("?")[0].strip("/").replace("/", "_"), None)
+            if route is None:
+                return self._json({"error": "not found"}, 404)
+            route(body)
+        except CameraError as e:
+            self._json({"error": str(e)}, 502)
+        except (ValueError, KeyError, TypeError) as e:
+            self._json({"error": f"bad request: {e}"}, 400)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:                                     # never kill the connection thread silently
+            self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    # ---- routes
+    def _get_api_info(self, _):
+        br = self.server.bridge
+        br.call(lambda c: None)
+        self._json({"api": API_VERSION, **dataclasses.asdict(br.info)})
+
+    def _get_api_settings(self, _):
+        s = self.server.bridge.call(lambda c: c.get_settings())
+        self._json({k: {"value": v.value, "choices": v.choices, "readonly": v.readonly} for k, v in s.items()})
+
+    def _post_api_settings(self, body):
+        key, value = str(body["key"]), str(body["value"])
+        self.server.bridge.call(lambda c: c.set_setting(key, value))
+        self._json({"ok": True})
+
+    def _get_api_preview(self, _):
+        data = self.server.bridge.call(lambda c: c.preview())
+        self._send(200, data, "image/jpeg")
+
+    def _post_api_capture(self, body):
+        if not body.get("download", True):
+            self.server.bridge.call(lambda c: c.capture(None))
+            return self._json({"stored": True})
+        tmp = tempfile.mkdtemp(prefix="cameradeck-")
+        try:
+            path = self.server.bridge.call(lambda c: c.capture(tmp))
+            if not path:
+                raise CameraError("the camera did not return a file")
+            with open(path, "rb") as f:
+                data = f.read()
+            self._send(200, data, "application/octet-stream", {"X-Filename": os.path.basename(path)})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _post_api_autofocus(self, _):
+        self.server.bridge.call(lambda c: c.autofocus())
+        self._json({"ok": True})
+
+    def _post_api_liveview(self, body):
+        on = bool(body["on"])
+        self.server.bridge.call(lambda c: c.set_live_view(on))
+        self._json({"ok": True})
+
+
+class BridgeServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, addr, bridge: Bridge, token: str = "", verbose: bool = False):
+        super().__init__(addr, _Handler)
+        self.bridge, self.token, self.verbose = bridge, token, verbose
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="cameradeck-server", description="HTTP bridge for a camera attached to this machine")
+    ap.add_argument("--host", default="0.0.0.0", help="address to listen on (default: all interfaces)")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--camera", default="", metavar="ADDRESS",
+                    help="gphoto2 port: empty = first USB camera (default), or 'ptpip:IP', 'usb:001,004'")
+    ap.add_argument("--token", default=os.environ.get("CAMERADECK_TOKEN", ""), help="shared secret clients must send")
+    ap.add_argument("--token-file", help="read the shared secret from this file")
+    ap.add_argument("--sim", action="store_true", help="serve the built-in simulator instead of a camera (needs PySide6)")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args(argv)
+
+    token = args.token
+    if args.token_file:
+        with open(args.token_file) as f:
+            token = f.read().strip()
+    if args.sim:
+        from .simulator import SimulatedCamera
+        from PySide6.QtWidgets import QApplication
+        _app = QApplication.instance() or QApplication([])      # the simulator paints with Qt
+        factory: Callable[[], CameraBackend] = SimulatedCamera
+    else:
+        from .gphoto import GPhotoCamera
+        factory = lambda: GPhotoCamera(args.camera)             # noqa: E731
+    bridge = Bridge(factory)
+    srv = BridgeServer((args.host, args.port), bridge, token, args.verbose)
+    print(f"cameradeck bridge listening on {args.host}:{srv.server_address[1]}  "
+          f"({'token required' if token else 'NO TOKEN: anyone on the network can control the camera'})", flush=True)
+    try:
+        bridge.call(lambda c: None)
+        print(f"camera: {bridge.info.model} ({bridge.info.transport})", flush=True)
+    except CameraError as e:
+        print(f"camera not available yet ({e}); will retry on the first request", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+        bridge.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

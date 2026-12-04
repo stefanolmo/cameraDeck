@@ -1,6 +1,6 @@
 # Camera Deck
 
-Remote control and **live view** for the **Nikon Z50II** (and, in principle, any camera libgphoto2 can talk to) over Wi-Fi.
+Remote control and **live view** for the **Nikon Z50II** (and, in principle, any camera libgphoto2 can talk to): over USB, or wirelessly through a Raspberry Pi bridge.
 Same stack and look as [CNC Deck](https://github.com/stefanolmo/cncgrbl): Python 3 + Qt6 (PySide6), dark interface, built-in
 simulator so everything can be developed and tested without hardware.
 
@@ -8,21 +8,17 @@ simulator so everything can be developed and tested without hardware.
 
 <p align="center"><img src="docs/main.png" alt="Camera Deck - live view on the simulator" width="900"></p>
 
-## ⚠ Read this first: what is and is not verified
+## What is verified (Nikon Z50II, firmware V1.02)
 
-- Everything runs and is tested against the **built-in simulator** (`cameradeck --sim`) and against a **fake gphoto2 module** (unit tests).
-- The real-camera driver (`cameradeck/gphoto.py`) was **not tested on a physical Z50II** – it was written without a camera at hand.
-  Nikon bodies differ in the config names they expose, so each setting is mapped to a list of candidate names and the first one present wins.
-- The weakest link is the **Wi-Fi transport**. Nikon's official Wi-Fi remote path is SnapBridge (proprietary). libgphoto2 speaks
-  PTP/IP, which works with several Nikon bodies, but I cannot promise it works with the Z50II's Wi-Fi in your firmware. **Before anything
-  else, run the diagnostic** (it tells you in 5 seconds whether the plan works):
+| Path | Result on a real Z50II |
+|---|---|
+| **USB cable** (libgphoto2) | ✅ live view, all exposure settings, shooting, autofocus |
+| **Wi-Fi, direct PTP/IP** | ❌ the camera connects but only offers *file download* ("No Image Capture", every property query answers PTP error 2005, live view "Unsupported operation"). It is Nikon's transfer mode: no software built on libgphoto2 can remote-control the camera this way |
+| **Raspberry Pi bridge** (camera on USB → Pi → Wi-Fi → this app) | the code is tested end to end on localhost against the simulator; **not yet tried on a real Pi + camera** |
 
-```bash
-cameradeck --diagnose 192.168.1.1       # Wi-Fi (join the camera's access point first)
-cameradeck --diagnose                   # USB cable
-```
-
-It prints the model, which settings were found, and whether live view returns JPEG frames. Send me that output if something is missing.
+So for wireless use, the camera goes on **USB to a Raspberry Pi** and Camera Deck talks to the Pi over Wi-Fi (see below).
+Check any camera with `cameradeck --diagnose` (USB) or `cameradeck --diagnose 192.168.1.67` (Wi-Fi): it prints the model, which
+settings were found and whether live view returns JPEG frames.
 
 ## Features
 
@@ -34,6 +30,7 @@ It prints the model, which settings were found, and whether live view returns JP
 | Capture | SHOOT, autofocus, self-timer, download to PC *or* leave on the card (much faster over Wi-Fi, especially RAW), thumbnails strip |
 | Timelapse | intervalometer with progress; if the camera is still busy the shot is **skipped and reported**, never queued, so a slow link cannot build a backlog |
 | Bracketing | 3/5/7 shots, 0.3–2 EV step, through exposure compensation; the original value is restored even if a shot fails |
+| Wireless | **Raspberry Pi bridge**: camera on the Pi's USB, app over Wi-Fi; stdlib-only HTTP server with token, auto-reconnect when the camera is unplugged |
 | Robustness | idle heartbeat, automatic reconnect on link loss (bounded, no infinite loops), errors in the console instead of dialogs |
 | Shortcuts | `Space` shoot · `F` autofocus · `L` live view · `G` cycle grid · `F11` full screen |
 | Simulator | fake Z50II whose picture reacts to ISO/shutter/aperture/EV (histogram and clipping behave), drops the link on demand in tests |
@@ -44,35 +41,69 @@ It prints the model, which settings were found, and whether live view returns JP
 ./install.sh            # venv in ~/.local/share/cameradeck (reuses the apt python3-gphoto2), "cameradeck" launcher, menu entry
 cameradeck --sim        # try everything without a camera
 cameradeck --no-splash  # skip the 3 second splash screen (or CAMERADECK_NO_SPLASH=1)
-cameradeck              # real camera: choose "Wi-Fi (PTP/IP)", address 192.168.1.1, Connect
+cameradeck              # real camera: choose "USB cable" (or "Raspberry Pi bridge"), Connect
 ```
 
 Without installing: `sudo apt install python3-gphoto2 && pip install -r requirements.txt && python3 -m cameradeck`
 (use `pip install PySide6-Essentials numpy` only if you don't need a real camera).
 
-### Connecting the Z50II over Wi-Fi
+### USB (works today)
 
-1. On the camera: *Network menu → Connect to smart device / Wi-Fi connection* (the exact wording changes with the firmware) and enable the camera's access point.
-2. Join that network from the PC (the camera is normally `192.168.1.1`).
-3. Close SnapBridge on any phone that is paired with the camera – most bodies accept only one client.
-4. `cameradeck --diagnose 192.168.1.1`, then Connect from the GUI.
+Plug the camera in, switch it on and choose **USB cable**. If it says *Could not claim the USB device* the desktop has mounted the camera:
 
-Tips: the Wi-Fi link is slow. Use **JPEG Basic/Normal** or untick *Download pictures* for timelapses; keep the interval ≥ 5 s with downloads.
-The camera may switch the live view off when its auto-power-off timer fires: disable it for remote sessions.
-Remote autofocus and live view over PTP depend on the body and on the libgphoto2 version – `sudo apt install libgphoto2-6` from a recent Ubuntu is the best bet.
+```bash
+pkill -f gvfs-gphoto2-volume-monitor; pkill -f gvfsd-gphoto2
+# permanently:
+systemctl --user mask gvfs-gphoto2-volume-monitor.service
+```
 
-## If the Wi-Fi/PTP-IP route does not work: suggested alternatives
+### Wireless: Raspberry Pi bridge
 
-| Option | Live view | Control | Notes |
-|---|---|---|---|
-| **USB cable + gphoto2** (already supported: source *USB cable*) | JPEG preview | full | Most reliable libgphoto2 path; use it to confirm the app itself works with your camera |
-| **Raspberry Pi as a Wi-Fi bridge**: camera on USB → Pi runs gphoto2 + a tiny HTTP/WebSocket server → this app talks to the Pi | JPEG preview | full | Robust and long range, the Pi can also power the camera and store files. Needs a new `CameraBackend` (HTTP client, ~100 lines: the interface is in `backend.py`) |
-| **HDMI clean output → capture dongle (UVC) or HDMI-Wi-Fi transmitter** | 1080p, low latency, no JPEG recompression | none (combine with one of the above) | Best image quality for live view; Qt Multimedia or ffmpeg/OpenCV would show it |
-| **Z50II as USB webcam (UVC)** | 1080p | none | Zero setup on Linux, wired only |
-| **Web UI** (FastAPI + WebSocket/MJPEG, browser or phone as the remote) | yes | yes | Natural next step if you use the Pi bridge: the same server serves the phone |
+```
+Z50II ──USB──▶ Raspberry Pi (cameradeck-server) ──Wi-Fi──▶ PC (Camera Deck, "Raspberry Pi bridge")
+```
 
-My recommendation: validate with `--diagnose` over **USB first**, then Wi-Fi. If Wi-Fi fails, go for the Pi bridge rather than fighting
-with a proprietary protocol.
+The Pi only forwards JPEG frames and commands (no image processing, no Qt): a Raspberry Pi 3A+ is plenty, Zero 2 W also works (2.4 GHz only).
+
+**On the Pi** (Raspberry Pi OS Lite is enough), from a checkout of this repo:
+
+```bash
+git clone https://github.com/stefanolmo/cameraDeck && cd cameraDeck
+./packaging/install-pi.sh        # installs python3-gphoto2, copies the bridge, creates a token, enables the systemd service
+```
+
+It prints the **token** at the end. Plug the camera into the Pi's USB port and switch it on. Logs: `journalctl -u cameradeck-bridge -f`.
+Manual run (no service): `python3 -m cameradeck.server --token SECRET` (`--camera ptpip:IP` serves a network camera instead).
+
+**On the PC:** choose **Raspberry Pi bridge**, address `raspberrypi.local:8080` (or the Pi's IP), paste the token, Connect.
+
+**Network options**
+- *Pi on your home Wi-Fi/LAN*: nothing special, use the Pi's address.
+- *Pi creates its own network* (field use, no router; Raspberry Pi OS Bookworm with NetworkManager), **untested**:
+
+```bash
+sudo nmcli device wifi hotspot ifname wlan0 con-name CameraDeckAP ssid CameraDeck password 'choose-a-password'
+sudo nmcli connection modify CameraDeckAP connection.autoconnect yes
+```
+
+Join "CameraDeck" from the PC and use address `10.42.0.1:8080` (the NetworkManager default for a shared connection). The 3A+ can use 5 GHz: `nmcli connection modify CameraDeckAP 802-11-wireless.band a`.
+
+**Security:** the bridge refuses requests without the token (`Authorization: Bearer …`) but speaks plain HTTP, so use it on a network you trust
+(WPA2 hotspot or home LAN) and never expose port 8080 to the internet. Starting the server without a token prints a warning.
+
+**Not yet verified on real hardware:** the Pi installer and the systemd unit (written without a Pi at hand; syntax-checked only), USB permissions of the service user
+(it is added to `plugdev`), and the achievable frame rate over Wi-Fi (the bridge fetches one JPEG per request; if it is too slow, streaming MJPEG is the next step).
+
+Other tips: use **JPEG Basic/Normal** or untick *Download pictures* for timelapses, keep the interval ≥ 5 s with downloads, disable the camera's auto power-off,
+and set quality to JPEG if you shoot RAW+JPEG (a single shot downloads one file).
+
+## Other options (not implemented)
+
+| Option | Notes |
+|---|---|
+| HDMI clean output → capture dongle (UVC) or HDMI-Wi-Fi transmitter | 1080p, low latency, no JPEG recompression, but no control: combine with the bridge |
+| Z50II as USB webcam (UVC) | zero setup on Linux, wired only |
+| Web UI served by the bridge (browser/phone as remote) | natural next step: the bridge already has the HTTP API |
 
 ## Development
 
@@ -83,7 +114,7 @@ QT_QPA_PLATFORM=offscreen python3 -m cameradeck --screenshot docs/main.png   # r
 QT_QPA_PLATFORM=offscreen python3 docs/make_screenshots.py                     # regenerate docs/splash.png
 ```
 
-Architecture: `backend.py` (interface + exposure helpers) → `simulator.py` / `gphoto.py` (implementations) → `controller.py`
+Architecture: `backend.py` (interface + exposure helpers) → `simulator.py` / `gphoto.py` / `remote.py` (implementations; `server.py` is the bridge `remote.py` talks to) → `controller.py`
 (one worker thread owns the backend; Qt signals out, command queue in) → `mainwindow.py` + `liveview.py` + `timelapse.py` (GUI).
 To support another transport or camera, implement `CameraBackend` (7 methods) and add it to `_make_factory` in `mainwindow.py`.
 
