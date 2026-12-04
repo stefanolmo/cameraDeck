@@ -46,7 +46,8 @@ RestartSec=3
 WantedBy=multi-user.target
 UNIT
 sudo systemctl daemon-reload
-sudo systemctl enable --now cameradeck-bridge.service
+sudo systemctl enable cameradeck-bridge.service
+sudo systemctl restart cameradeck-bridge.service      # restart, not --now: an already running old copy must load the new code
 sleep 2
 systemctl --no-pager --lines=6 status cameradeck-bridge.service || true
 
