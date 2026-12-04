@@ -27,6 +27,13 @@ sudo chmod 640 /etc/cameradeck/token
 echo "==> USB access for user '$RUN_USER'"
 sudo usermod -aG plugdev "$RUN_USER" || true
 
+echo "==> Keep the desktop from grabbing the camera (gvfs automounts it and then libgphoto2 gets 'Could not claim the USB device')"
+RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
+sudo -u "$RUN_USER" mkdir -p "$RUN_HOME/.config/systemd/user"
+sudo -u "$RUN_USER" ln -sf /dev/null "$RUN_HOME/.config/systemd/user/gvfs-gphoto2-volume-monitor.service"   # = systemctl --user mask
+sudo pkill -u "$RUN_USER" -f gvfs-gphoto2-volume-monitor || true
+sudo pkill -u "$RUN_USER" -f gvfsd-gphoto2 || true
+
 echo "==> systemd service"
 sudo tee /etc/systemd/system/cameradeck-bridge.service >/dev/null <<UNIT
 [Unit]
@@ -38,6 +45,7 @@ Wants=network-online.target
 User=$RUN_USER
 SupplementaryGroups=plugdev
 Environment=PYTHONPATH=/opt/cameradeck
+ExecStartPre=-/usr/bin/pkill -u $RUN_USER -f gvfsd-gphoto2
 ExecStart=/usr/bin/python3 -m cameradeck.server --port $PORT --token-file /etc/cameradeck/token
 Restart=always
 RestartSec=3

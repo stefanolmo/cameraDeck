@@ -77,6 +77,8 @@ Manual run (no service): `python3 -m cameradeck.server --token SECRET` (`--camer
 
 **On the PC:** choose **Raspberry Pi bridge**, address `raspberrypi.local:8080` (or the Pi's IP), paste the token, Connect.
 
+If the log says *Could not claim the USB device* on the Pi, its desktop (gvfs) has mounted the camera: the installer already masks that service for the service user; manually: `pkill -f gvfsd-gphoto2; systemctl --user mask gvfs-gphoto2-volume-monitor.service`.
+
 **Network options**
 - *Pi on your home Wi-Fi/LAN*: nothing special, use the Pi's address.
 - *Pi creates its own network* (field use, no router; Raspberry Pi OS Bookworm with NetworkManager), **untested**:
