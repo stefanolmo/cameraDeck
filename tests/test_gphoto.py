@@ -183,3 +183,51 @@ def test_other_usb_errors_do_not_trigger_the_fallback(gp):
     with pytest.raises(CameraError, match="claim"):
         GPhotoCamera("", gp_module=gp).connect()
     assert AbilitiesList.models == []
+
+
+def _jpeg(w, h):
+    """Smallest byte string jpeg_size() can read: SOI + SOF0 header."""
+    return b"\xff\xd8\xff\xc0\x00\x11\x08" + bytes([h >> 8, h & 255, w >> 8, w & 255]) + b"\x03" + b"\x00" * 9 + b"\xff\xd9"
+
+
+def test_touch_focus_sends_pixel_coordinates_then_af(gp):
+    FakeCamera.capture_preview = lambda self: CamFile(_jpeg(1024, 683))
+    orig_init = FakeCamera.__init__
+
+    def init(self):
+        orig_init(self)
+        self.cfg["changeafarea"] = Widget("0x0")
+    FakeCamera.__init__ = init
+    try:
+        cam = GPhotoCamera("", gp_module=gp)
+        cam.connect()
+        with pytest.raises(CameraError, match="live view"):
+            cam.focus_at(0.5, 0.5)                              # no frame seen yet: the frame size is unknown
+        cam.preview()
+        cam.focus_at(0.5, 0.25)
+        fake = FakeCamera.instances[0]
+        assert fake.cfg["changeafarea"].value == "512x170"      # int(0.5*1024) x int(0.25*683)
+        assert fake.cfg["autofocusdrive"].value == 1
+        cam.focus_at(1.0, 1.0)
+        assert fake.cfg["changeafarea"].value == "1023x682"     # clamped inside the frame
+        with pytest.raises(CameraError, match="outside"):
+            cam.focus_at(-0.1, 0.5)
+        fake.cfg["changeafarea"].ro = True                      # camera refuses (e.g. not in live view)
+        with pytest.raises(CameraError, match="cannot set the AF area"):
+            cam.focus_at(0.5, 0.5)
+    finally:
+        FakeCamera.__init__ = orig_init
+        del FakeCamera.capture_preview
+        FakeCamera.capture_preview = lambda self: CamFile(b"\xff\xd8preview\xff\xd9")
+
+
+def test_touch_focus_unavailable_without_af_area_control(gp):
+    FakeCamera.capture_preview = lambda self: CamFile(_jpeg(640, 480))
+    try:
+        cam = GPhotoCamera("", gp_module=gp)
+        cam.connect()
+        cam.preview()
+        with pytest.raises(CameraError, match="no AF-area control"):
+            cam.focus_at(0.5, 0.5)
+    finally:
+        FakeCamera.capture_preview = lambda self: CamFile(b"\xff\xd8preview\xff\xd9")

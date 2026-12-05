@@ -13,6 +13,7 @@ API (JSON unless noted; every request needs `Authorization: Bearer <token>` when
     POST /api/capture     {"download": bool}  -> the picture (application/octet-stream, X-Filename) or {"stored": true}
     POST /api/autofocus
     POST /api/liveview    {"on": bool}
+    POST /api/focus       {"x", "y"}  touch autofocus, fractions 0..1 of the live view image
 
 One lock serialises all camera access (libgphoto2 is not thread-safe). If the camera disappears (cable pulled, camera
 off) the next request reconnects. Errors come back as HTTP 502 with {"error": "..."}.
@@ -176,6 +177,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _post_api_autofocus(self, _):
         self.server.bridge.call(lambda c: c.autofocus())
+        self._json({"ok": True})
+
+    def _post_api_focus(self, body):
+        x, y = float(body["x"]), float(body["y"])
+        self.server.bridge.call(lambda c: c.focus_at(x, y))
         self._json({"ok": True})
 
     def _post_api_liveview(self, body):

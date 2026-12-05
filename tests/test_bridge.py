@@ -144,3 +144,14 @@ def test_server_side_does_not_need_qt():
             "import cameradeck.server, cameradeck.remote, cameradeck.gphoto, cameradeck.backend; print('ok')")
     r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
     assert r.stdout.strip() == "ok", r.stderr
+
+
+def test_touch_focus_over_the_bridge(srv):
+    cam = RemoteCamera(srv.addr, "s3cret")
+    cam.connect()
+    cam.focus_at(0.1, 0.9)
+    assert srv.cams[0].af_point == (0.1, 0.9)
+    with pytest.raises(CameraError, match="outside"):
+        cam.focus_at(5, 5)
+    with pytest.raises(CameraError):
+        RemoteCamera(srv.addr, "wrong").focus_at(0.5, 0.5)

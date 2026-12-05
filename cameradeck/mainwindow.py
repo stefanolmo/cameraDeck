@@ -230,10 +230,13 @@ class MainWindow(QMainWindow):
         c.body.addLayout(r)
         self.hist_chk = QCheckBox("Histogram")
         self.hist_chk.setChecked(True)
+        self.focus_chk = QCheckBox("Click on the image to focus")
+        self.focus_chk.setChecked(True)
+        self.focus_chk.setToolTip("Touch autofocus: click where the camera should focus (live view must be on). Drag = pan when zoomed")
         self.peak_chk = QCheckBox("Focus peaking (red = sharp edges)")
         self.clip_chk = QCheckBox("Clipping warning")
         self.clip_chk.setChecked(True)
-        for w in (self.hist_chk, self.peak_chk, self.clip_chk):
+        for w in (self.focus_chk, self.hist_chk, self.peak_chk, self.clip_chk):
             c.body.addWidget(w)
         return c
 
@@ -315,6 +318,8 @@ class MainWindow(QMainWindow):
         self.af_btn.clicked.connect(self.autofocus)
         self.live_btn.toggled.connect(self._toggle_live)
         self.grid_combo.currentIndexChanged.connect(lambda i: (setattr(self.view, "grid", i), self.view.update()))
+        self.view.clicked.connect(self._on_view_click)
+        self.focus_chk.toggled.connect(self.view.set_click_to_focus)
         self.hist_chk.toggled.connect(lambda v: setattr(self.view, "show_hist", v))
         self.peak_chk.toggled.connect(lambda v: setattr(self.view, "show_peaking", v))
         self.clip_chk.toggled.connect(lambda v: setattr(self.view, "show_clip", v))
@@ -512,6 +517,13 @@ class MainWindow(QMainWindow):
     def _request_capture(self) -> None:
         if self.connected:
             self.cam.capture(self._dest())
+
+    def _on_view_click(self, nx: float, ny: float) -> None:
+        """Touch AF: a click on the live view image asks the camera to focus at that point."""
+        if not (self.view.click_to_focus and self.connected and self.live_btn.isChecked() and not self.shooting):
+            return
+        self.view.mark_focus(nx, ny)
+        self.cam.focus_at(nx, ny)
 
     def autofocus(self) -> None:
         if self.connected and not self.shooting:

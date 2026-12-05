@@ -1,8 +1,10 @@
 """Live view widget: letterboxed frame, zoom/pan, composition grid, histogram, focus peaking, clipping warning."""
 from __future__ import annotations
 
+import time
+
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
@@ -58,6 +60,9 @@ class LiveView(QWidget):
         self._drag: QPointF | None = None
         self._moved = False
         self.placeholder = "Live view off"
+        self.click_to_focus = True
+        self.focus_mark: tuple[float, float, float] | None = None    # (x, y, deadline) of the last touch-AF request
+        self.setCursor(Qt.CrossCursor)
 
     # ---------------------------------------------------------------------------------------------- data in
     def set_frame(self, img: QImage) -> None:
@@ -112,6 +117,26 @@ class LiveView(QWidget):
         iy = s.y() + (pos.y() - v.y()) / v.height() * s.height()
         return ix / self.image.width(), iy / self.image.height()
 
+    def image_to_widget(self, nx: float, ny: float) -> QPointF | None:
+        """Inverse of widget_to_image; None if the point is outside the visible (zoomed) part."""
+        if self.image is None:
+            return None
+        v, s = self._view_rect(), self._source_rect()
+        ix, iy = nx * self.image.width(), ny * self.image.height()
+        if not s.contains(QPointF(ix, iy)):
+            return None
+        return QPointF(v.x() + (ix - s.x()) / s.width() * v.width(), v.y() + (iy - s.y()) / s.height() * v.height())
+
+    def mark_focus(self, nx: float, ny: float, seconds: float = 1.6) -> None:
+        """Show where a touch-AF request was sent (a bracket that fades out)."""
+        self.focus_mark = (nx, ny, time.monotonic() + seconds)
+        self.update()
+        QTimer.singleShot(int(seconds * 1000) + 60, self.update)
+
+    def set_click_to_focus(self, on: bool) -> None:
+        self.click_to_focus = on
+        self.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+
     # ---------------------------------------------------------------------------------------------- painting
     def paintEvent(self, _ev) -> None:
         p = QPainter(self)
@@ -132,6 +157,7 @@ class LiveView(QWidget):
                                                   s.width() / self.image.width() * self._peak_img.width(),
                                                   s.height() / self.image.height() * self._peak_img.height()))
         self._paint_grid(p, v)
+        self._paint_focus_mark(p)
         self._paint_info(p, v)
 
     def _paint_grid(self, p: QPainter, v: QRectF) -> None:
@@ -150,6 +176,24 @@ class LiveView(QWidget):
             cx, cy = x0 + w / 2, y0 + h / 2
             p.drawLine(QPointF(cx - 24, cy), QPointF(cx + 24, cy))
             p.drawLine(QPointF(cx, cy - 24), QPointF(cx, cy + 24))
+
+    def _paint_focus_mark(self, p: QPainter) -> None:
+        if self.focus_mark is None:
+            return
+        nx, ny, deadline = self.focus_mark
+        left = deadline - time.monotonic()
+        pt = self.image_to_widget(nx, ny) if left > 0 else None
+        if pt is None:
+            return
+        col = QColor(theme.WARN)
+        col.setAlpha(int(255 * min(1.0, left / 0.5)))
+        p.setPen(QPen(col, 2.4, Qt.SolidLine, Qt.RoundCap))
+        hw, hh, L = 30, 24, 10
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                x, y = pt.x() + sx * hw, pt.y() + sy * hh
+                p.drawLine(QPointF(x, y), QPointF(x - sx * L, y))
+                p.drawLine(QPointF(x, y), QPointF(x, y - sy * L))
 
     def _paint_info(self, p: QPainter, v: QRectF) -> None:
         f = QFont(theme.MONO.split(",")[0].strip("'"))

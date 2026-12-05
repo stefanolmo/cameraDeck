@@ -115,6 +115,9 @@ class RemoteCamera(CameraBackend):
     def set_live_view(self, on: bool) -> None:
         self._json("POST", "/api/liveview", {"on": on})
 
+    def focus_at(self, x: float, y: float) -> None:
+        self._json("POST", "/api/focus", {"x": x, "y": y}, timeout=20.0)
+
     def capture(self, dest_dir: str | None) -> str | None:
         resp, data = self._request("POST", "/api/capture", {"download": dest_dir is not None}, timeout=120.0, retry=False)
         if dest_dir is None:

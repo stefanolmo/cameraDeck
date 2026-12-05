@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import time
 
-from .backend import CameraBackend, CameraError, CameraInfo, Setting
+from .backend import CameraBackend, CameraError, CameraInfo, Setting, check_unit_xy, jpeg_size
 
 # logical key -> candidate gphoto2 config names, in order of preference
 CONFIG_NAMES = {
@@ -48,6 +48,7 @@ class GPhotoCamera(CameraBackend):
         self.cam = None
         self._names: dict[str, str] = {}                         # logical key -> config name that exists on this body
         self._live = False
+        self._frame_size: tuple[int, int] | None = None          # size of the last live view frame (coordinates of touch AF)
         self.generic_driver = False                             # True if the model-specific driver was missing
 
     @property
@@ -212,7 +213,9 @@ class GPhotoCamera(CameraBackend):
         gp = self.gp
         try:
             cf = cam.capture_preview()
-            return bytes(cf.get_data_and_size())
+            data = bytes(cf.get_data_and_size())
+            self._frame_size = jpeg_size(data) or self._frame_size
+            return data
         except gp.GPhoto2Error as e:
             raise CameraError(f"live view: {e}") from e
 
@@ -221,6 +224,30 @@ class GPhotoCamera(CameraBackend):
         self._need()
         if not self._try_set("autofocusdrive", 1):
             raise CameraError("this camera/driver does not support remote autofocus (use half-press on the camera)")
+
+    def focus_at(self, x: float, y: float) -> None:
+        """Nikon 'changeafarea' (works in live view only) takes integer 'XxY' in live view image pixels, then AF drive."""
+        cam = self._need()
+        check_unit_xy(x, y)
+        if self._frame_size is None:
+            raise CameraError("touch autofocus needs the live view running (no frame received yet)")
+        if "changeafarea" not in self._extra_names():
+            raise CameraError("this camera/driver has no AF-area control ('changeafarea'): set the AF point on the camera")
+        w, h = self._frame_size
+        px, py = min(int(x * w), w - 1), min(int(y * h), h - 1)
+        wd = self._widget("changeafarea")
+        try:
+            wd.set_value(f"{px}x{py}")
+            cam.set_single_config("changeafarea", wd)
+        except (self.gp.GPhoto2Error, AttributeError) as e:
+            raise CameraError(f"cannot set the AF area to {px}x{py} (frame {w}x{h}): {e}") from e
+        self.autofocus()
+
+    def _extra_names(self) -> set[str]:
+        """Config names outside CONFIG_NAMES that were probed (cached)."""
+        if not hasattr(self, "_extras"):
+            self._extras = {n for n in ("changeafarea",) if self._widget(n) is not None}
+        return self._extras
 
     def capture(self, dest_dir: str | None) -> str | None:
         cam = self._need()

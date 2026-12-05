@@ -83,6 +83,35 @@ class CameraBackend(abc.ABC):
     def set_live_view(self, on: bool) -> None:
         """Hook for cameras that must be told to start/stop the live view stream."""
 
+    def focus_at(self, x: float, y: float) -> None:
+        """Touch autofocus: move the AF area to (x, y), given as fractions 0..1 of the live view image
+        (0,0 = top left), then focus there. Needs live view on."""
+        raise CameraError("touch autofocus is not supported by this camera/backend")
+
+
+def check_unit_xy(x: float, y: float) -> None:
+    if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+        raise CameraError(f"focus point ({x:.3f}, {y:.3f}) is outside the image")
+
+
+def jpeg_size(data: bytes) -> tuple[int, int] | None:
+    """(width, height) read from a JPEG's SOF marker, without decoding it. None if not found."""
+    i, n = 2, len(data)
+    if data[:2] != b"\xff\xd8":
+        return None
+    while i + 9 < n:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        m = data[i + 1]
+        if m in (0xD8, 0x01) or 0xD0 <= m <= 0xD7 or m == 0xFF:
+            i += 1 if m == 0xFF else 2
+            continue
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            return (data[i + 7] << 8 | data[i + 8], data[i + 5] << 8 | data[i + 6])
+        i += 2 + (data[i + 2] << 8 | data[i + 3])
+    return None
+
 
 # ---------------------------------------------------------------------------------------------------- exposure helpers
 def parse_shutter(s: str) -> float | None:

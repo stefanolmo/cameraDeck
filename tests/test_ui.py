@@ -1,7 +1,7 @@
 import os
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from cameradeck import theme
@@ -141,3 +141,46 @@ def test_row_shows_pretty_text_but_sends_raw(win):
     row.changed.connect(lambda k, v: got.append((k, v)))
     row.plus.click()
     assert got == [("shutter", "0.0015s")] and row.combo.currentText() == "1/640"
+
+
+def test_click_on_live_view_focuses_there(win):
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtTest import QTest
+    win.live_btn.click()
+    assert pump(lambda: win.view.image is not None)
+    cam = win.cam._backend                                       # the simulator living in the worker thread
+    pos = QPoint(int(win.view.width() * 0.3), int(win.view.height() * 0.6))
+    want = win.view.widget_to_image(QPointF(pos))
+    assert want is not None and abs(want[0] - 0.5) > 0.1         # an off-centre click, so the test can tell it apart from the default
+    QTest.mouseClick(win.view, Qt.LeftButton, Qt.NoModifier, pos)
+    assert pump(lambda: abs(cam.af_point[0] - want[0]) < 1e-6 and abs(cam.af_point[1] - want[1]) < 1e-6)
+    assert "touch AF at" in win.console.log.toPlainText()
+    assert win.view.focus_mark is not None
+    win.view.grab()                                              # the marker paints
+    win.console.log.clear()                                      # switched off: clicks do nothing
+    win.focus_chk.setChecked(False)
+    QTest.mouseClick(win.view, Qt.LeftButton, Qt.NoModifier, QPoint(50, 50))
+    pump(lambda: False, timeout=0.3)
+    assert "touch AF" not in win.console.log.toPlainText()
+
+
+def test_click_needs_live_view(win):
+    win.view.clicked.emit(0.4, 0.4)                              # live view is off: ignored
+    assert pump(lambda: False, timeout=0.3) is False
+    assert "touch AF" not in win.console.log.toPlainText()
+
+
+def test_image_to_widget_inverts_widget_to_image_even_when_zoomed(win):
+    from PySide6.QtCore import QPointF
+    win.live_btn.click()
+    assert pump(lambda: win.view.image is not None)
+    for zoom, centre in ((1.0, (0.5, 0.5)), (3.0, (0.3, 0.6))):
+        win.view.zoom = zoom
+        win.view.center = QPointF(*centre)
+        p = QPointF(win.view.width() * 0.5, win.view.height() * 0.5)
+        at = win.view.widget_to_image(p)
+        back = win.view.image_to_widget(*at)
+        assert back is not None and abs(back.x() - p.x()) < 1.0 and abs(back.y() - p.y()) < 1.0
+    win.view.zoom = 8.0
+    win.view.center = QPointF(0.9, 0.9)
+    assert win.view.image_to_widget(0.1, 0.1) is None            # outside the zoomed window: no marker

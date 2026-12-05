@@ -25,6 +25,7 @@ settings were found and whether live view returns JPEG frames.
 | | |
 |---|---|
 | Live view | JPEG frames pulled in a worker thread (the UI never blocks), FPS counter, zoom (wheel) / pan (drag) / reset (double-click) |
+| Touch AF | **click on the live view to focus there** (Nikon `changeafarea` + AF drive; live view must be on, works through the bridge too); an amber bracket shows where the request went. **Not yet tried on a real Z50II** |
 | Aids | composition grid (thirds, centre cross, diagonals), luma histogram, **clipping warning**, **focus peaking** |
 | Exposure | shutter, aperture, ISO, exposure compensation, white balance, quality, focus mode (−/+ buttons and wheel step through the camera's own list of values); mode dial and battery shown read-only. Values changed on the camera are mirrored back every 3 s |
 | Capture | SHOOT, autofocus, self-timer, download to PC *or* leave on the card (much faster over Wi-Fi, especially RAW), thumbnails strip |
@@ -32,7 +33,7 @@ settings were found and whether live view returns JPEG frames.
 | Bracketing | 3/5/7 shots, 0.3–2 EV step, through exposure compensation; the original value is restored even if a shot fails |
 | Wireless | **Raspberry Pi bridge**: camera on the Pi's USB, app over Wi-Fi; stdlib-only HTTP server with token, auto-reconnect when the camera is unplugged |
 | Robustness | idle heartbeat, automatic reconnect on link loss (bounded, no infinite loops), errors in the console instead of dialogs |
-| Shortcuts | `Space` shoot · `F` autofocus · `L` live view · `G` cycle grid · `F11` full screen |
+| Shortcuts | `Space` shoot · `F` autofocus at the camera's own AF point · click on the image = autofocus there · `L` live view · `G` cycle grid · `F11` full screen |
 | Simulator | fake Z50II whose picture reacts to ISO/shutter/aperture/EV (histogram and clipping behave), drops the link on demand in tests |
 
 ## Installation (Ubuntu)
@@ -122,6 +123,5 @@ To support another transport or camera, implement `CameraBackend` (7 methods) an
 
 ## Not implemented
 
-Video recording, bulb/long exposures, touch-AF by clicking on the image (the click position is already emitted by the widget:
-`LiveView.clicked`), RAW preview, camera menu settings beyond those listed, Windows/macOS packaging (the code is portable, but libgphoto2 is not
+Video recording, bulb/long exposures, manual focus drive (`manualfocusdrive`), motion-triggered shooting, burst, RAW preview, camera menu settings beyond those listed, Windows/macOS packaging (the code is portable, but libgphoto2 is not
 convenient there).

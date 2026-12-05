@@ -72,6 +72,10 @@ class CameraController(QObject):
     def autofocus(self) -> None:
         self._q.put(("af",))
 
+    def focus_at(self, x: float, y: float) -> None:
+        """Touch autofocus at fractions (x, y) of the live view image."""
+        self._q.put(("focus", x, y))
+
     def capture(self, dest_dir: str | None) -> None:
         self._q.put(("capture", dest_dir))
 
@@ -206,6 +210,9 @@ class CameraController(QObject):
         elif op == "af":
             self._info("autofocus", "tx")
             b.autofocus()
+        elif op == "focus":
+            self._info(f"touch AF at {cmd[1] * 100:.0f}%, {cmd[2] * 100:.0f}%", "tx")
+            b.focus_at(cmd[1], cmd[2])
         elif op == "capture":
             self._shoot(cmd[1])
         elif op == "bracket":

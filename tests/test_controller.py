@@ -109,3 +109,21 @@ def test_connect_failure_reports_reason():
     c.connect_camera(boom)
     assert pump(lambda: out)
     assert out == ["no route to host"] and not c.is_connected
+
+
+def test_touch_focus_command(ctl):
+    made = []
+
+    def factory():
+        c = SimulatedCamera(fps=500)
+        made.append(c)
+        return c
+
+    ctl.connect_camera(factory)
+    assert pump(lambda: ctl.is_connected and ctl.log["settings"])
+    ctl.focus_at(0.3, 0.6)
+    assert pump(lambda: made[0].af_point == (0.3, 0.6))
+    assert any("touch AF at 30%, 60%" in t for t, _ in ctl.log["msgs"])
+    ctl.focus_at(2.0, 0.5)                                       # invalid: reported, link stays up
+    assert pump(lambda: any("outside the image" in t for t, k in ctl.log["msgs"] if k == "error"))
+    assert ctl.is_connected and made[0].af_point == (0.3, 0.6)

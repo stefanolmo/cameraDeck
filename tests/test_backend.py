@@ -80,3 +80,21 @@ def test_pretty_values_from_a_real_z50ii():
     assert pretty_value("expcomp", "-1.333") == "-1.3"
     assert pretty_value("expcomp", "0") == "0"
     assert pretty_value("iso", "2000") == "2000"
+
+
+def test_jpeg_size_reads_the_header():
+    from cameradeck.backend import jpeg_size
+    cam = SimulatedCamera(fps=1000)
+    cam.connect()
+    assert jpeg_size(cam.preview()) == (960, 640)
+    assert jpeg_size(b"not a jpeg") is None and jpeg_size(b"\xff\xd8\xff\xd9") is None
+
+
+def test_simulator_touch_focus_moves_the_af_box():
+    cam = SimulatedCamera(fps=1000)
+    cam.connect()
+    cam.focus_at(0.25, 0.75)
+    assert cam.af_point == (0.25, 0.75)
+    with pytest.raises(CameraError, match="outside"):
+        cam.focus_at(1.2, 0.5)
+    assert cam.af_point == (0.25, 0.75)

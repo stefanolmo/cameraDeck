@@ -13,7 +13,7 @@ import time
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPen, QPolygonF
 
-from .backend import CameraBackend, CameraError, CameraInfo, Setting, parse_number, parse_shutter
+from .backend import CameraBackend, CameraError, CameraInfo, Setting, check_unit_xy, parse_number, parse_shutter
 
 SHUTTERS = ["30", "15", "8", "4", "2", "1", "1/2", "1/4", "1/8", "1/15", "1/30", "1/60", "1/125", "1/250", "1/500",
             "1/1000", "1/2000", "1/4000", "1/8000"]
@@ -46,6 +46,7 @@ class SimulatedCamera(CameraBackend):
         self._shots = 0
         self._n_previews = 0
         self._af_until = 0.0
+        self.af_point = (0.5, 0.5)            # where the last (touch) autofocus was requested
         self.values = {"iso": "400", "shutter": "1/125", "aperture": "5.6", "wb": "Auto", "expcomp": "0",
                        "quality": "JPEG Fine", "focusmode": "AF-S", "program": "M", "battery": "87%"}
         self._choices = {"iso": ISOS, "shutter": SHUTTERS, "aperture": APERTURES, "wb": WBS, "expcomp": EXPCOMPS,
@@ -115,7 +116,7 @@ class SimulatedCamera(CameraBackend):
         if time.monotonic() < self._af_until:                # AF confirmation box
             p.setPen(QPen(QColor("#34d399"), 3))
             p.setBrush(Qt.NoBrush)
-            p.drawRect(QRectF(w * 0.42, h * 0.4, w * 0.16, h * 0.2))
+            p.drawRect(QRectF(w * (self.af_point[0] - 0.08), h * (self.af_point[1] - 0.1), w * 0.16, h * 0.2))
         p.setPen(QColor(255, 255, 255, 190))
         f = QFont("DejaVu Sans")
         f.setPixelSize(max(11, h // 36))
@@ -158,4 +159,10 @@ class SimulatedCamera(CameraBackend):
         self._need()
         time.sleep(0.15)
         self._af_until = time.monotonic() + 1.2
+
+    def focus_at(self, x: float, y: float) -> None:
+        self._need()
+        check_unit_xy(x, y)
+        self.af_point = (x, y)
+        self.autofocus()
 
