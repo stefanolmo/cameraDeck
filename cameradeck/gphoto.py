@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import time
 
-from .backend import CameraBackend, CameraError, CameraInfo, Setting, check_unit_xy, jpeg_size
+from .backend import CameraBackend, CameraError, CameraInfo, CameraLost, Setting, check_unit_xy, jpeg_size
 
 # logical key -> candidate gphoto2 config names, in order of preference
 CONFIG_NAMES = {
@@ -28,6 +28,8 @@ CONFIG_NAMES = {
     "battery": ["batterylevel"],
 }
 READONLY_KEYS = {"program", "battery"}
+# libgphoto2 error codes that mean "the camera is gone" (GP_ERROR_IO, _IO_READ, _IO_WRITE, _IO_USB_FIND), not "command refused"
+LOST_CODES = {-7, -34, -35, -52}
 
 
 def _load_gp():
@@ -113,12 +115,17 @@ class GPhotoCamera(CameraBackend):
                     break
         return info
 
+    def _err(self, e: Exception, what: str) -> CameraError:
+        """CameraLost if the libgphoto2 error says the device is gone, else a plain CameraError."""
+        lost = getattr(e, "code", None) in LOST_CODES
+        return (CameraLost if lost else CameraError)(f"{what}: {e}")
+
     def disconnect(self) -> None:
         if self.cam is not None:
             try:
                 self.set_live_view(False)
                 self.cam.exit()
-            except self.gp.GPhoto2Error:
+            except (self.gp.GPhoto2Error, CameraError):
                 pass
             self.cam = None
 
@@ -131,14 +138,13 @@ class GPhotoCamera(CameraBackend):
     def _widget(self, name: str):
         """Config widget `name`, or None if this camera does not have it."""
         cam = self.cam
-        if hasattr(cam, "get_single_config"):                    # fast path: one PTP query, no full tree download over Wi-Fi
-            try:
+        try:
+            if hasattr(cam, "get_single_config"):                # fast path: one PTP query, no full tree download over Wi-Fi
                 return cam.get_single_config(name)
-            except self.gp.GPhoto2Error:
-                return None
-        try:                                                     # very old bindings: walk the full tree
-            return cam.get_config().get_child_by_name(name)
-        except self.gp.GPhoto2Error:
+            return cam.get_config().get_child_by_name(name)      # very old bindings: walk the full tree
+        except self.gp.GPhoto2Error as e:
+            if getattr(e, "code", None) in LOST_CODES:           # a dead device must not look like "this camera has no such setting"
+                raise self._err(e, f"camera not answering ({name})") from e
             return None
 
     def _read(self, name: str):
@@ -147,7 +153,9 @@ class GPhotoCamera(CameraBackend):
             return None
         try:
             val = str(w.get_value())
-        except self.gp.GPhoto2Error:
+        except self.gp.GPhoto2Error as e:
+            if getattr(e, "code", None) in LOST_CODES:
+                raise self._err(e, f"camera not answering ({name})") from e
             return None
         choices = []
         try:
@@ -170,6 +178,8 @@ class GPhotoCamera(CameraBackend):
             except (self.gp.GPhoto2Error, AttributeError):
                 pass
             out[key] = Setting(key, val, choices, readonly=ro or not choices)
+        if self._names and not out:
+            raise CameraLost("the camera does not answer any query")
         return out
 
     def set_setting(self, key: str, value: str) -> None:
@@ -187,7 +197,18 @@ class GPhotoCamera(CameraBackend):
                 cfg.get_child_by_name(name).set_value(value)
                 cam.set_config(cfg)
         except self.gp.GPhoto2Error as e:
-            raise CameraError(f"cannot set {key}={value}: {e}") from e
+            raise self._err(e, f"cannot set {key}={value}") from e
+
+    def _set_raw(self, name: str, value, what: str) -> None:
+        """Set a raw config; raises CameraError (CameraLost if the device is gone) with `what` in the message."""
+        w = self._widget(name)
+        if w is None:
+            raise CameraError(f"{what}: this camera/driver has no '{name}' control")
+        try:
+            w.set_value(value)
+            self._need().set_single_config(name, w)
+        except (self.gp.GPhoto2Error, AttributeError) as e:
+            raise self._err(e, f"{what} failed") from e
 
     def _try_set(self, name: str, value) -> bool:
         """Best-effort set of a raw config (viewfinder, capturetarget...). Returns False if the camera refuses."""
@@ -198,7 +219,11 @@ class GPhotoCamera(CameraBackend):
             w.set_value(value)
             self._need().set_single_config(name, w)
             return True
-        except (self.gp.GPhoto2Error, AttributeError):
+        except self.gp.GPhoto2Error as e:
+            if getattr(e, "code", None) in LOST_CODES:
+                raise self._err(e, f"camera not answering ({name})") from e
+            return False
+        except AttributeError:
             return False
 
     # ---------------------------------------------------------------------------------------------------- live view
@@ -217,31 +242,34 @@ class GPhotoCamera(CameraBackend):
             self._frame_size = jpeg_size(data) or self._frame_size
             return data
         except gp.GPhoto2Error as e:
-            raise CameraError(f"live view: {e}") from e
+            raise self._err(e, "live view") from e
 
     # ---------------------------------------------------------------------------------------------------- shooting
     def autofocus(self) -> None:
         self._need()
-        if not self._try_set("autofocusdrive", 1):
-            raise CameraError("this camera/driver does not support remote autofocus (use half-press on the camera)")
+        self._set_raw("autofocusdrive", 1, "autofocus")
 
-    def focus_at(self, x: float, y: float) -> None:
-        """Nikon 'changeafarea' (works in live view only) takes integer 'XxY' in live view image pixels, then AF drive."""
-        cam = self._need()
+    def focus_at(self, x: float, y: float) -> str | None:
+        """Nikon 'changeafarea' (works in live view only) takes integer 'XxY' in live view image pixels, then AF drive.
+        `CAMERADECK_AF_FRAME=WxH` overrides the frame size used for the conversion (calibration experiments)."""
+        self._need()
         check_unit_xy(x, y)
         if self._frame_size is None:
             raise CameraError("touch autofocus needs the live view running (no frame received yet)")
         if "changeafarea" not in self._extra_names():
             raise CameraError("this camera/driver has no AF-area control ('changeafarea'): set the AF point on the camera")
         w, h = self._frame_size
+        forced = os.environ.get("CAMERADECK_AF_FRAME", "")
+        if "x" in forced:
+            try:
+                w, h = (int(v) for v in forced.lower().split("x"))
+            except ValueError:
+                pass
         px, py = min(int(x * w), w - 1), min(int(y * h), h - 1)
-        wd = self._widget("changeafarea")
-        try:
-            wd.set_value(f"{px}x{py}")
-            cam.set_single_config("changeafarea", wd)
-        except (self.gp.GPhoto2Error, AttributeError) as e:
-            raise CameraError(f"cannot set the AF area to {px}x{py} (frame {w}x{h}): {e}") from e
+        detail = f"changeafarea {px}x{py} (frame {w}x{h}{', forced' if forced else ''})"
+        self._set_raw("changeafarea", f"{px}x{py}", f"AF area {px}x{py} (frame {w}x{h})")
         self.autofocus()
+        return detail
 
     def _extra_names(self) -> set[str]:
         """Config names outside CONFIG_NAMES that were probed (cached)."""
@@ -269,7 +297,7 @@ class GPhotoCamera(CameraBackend):
                 self.set_live_view(True)                           # some bodies drop the viewfinder after a shot
             return target
         except gp.GPhoto2Error as e:
-            raise CameraError(f"capture failed: {e}") from e
+            raise self._err(e, "capture failed") from e
 
 
 def diagnose(address: str) -> str:

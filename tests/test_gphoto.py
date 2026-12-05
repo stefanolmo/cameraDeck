@@ -204,7 +204,8 @@ def test_touch_focus_sends_pixel_coordinates_then_af(gp):
         with pytest.raises(CameraError, match="live view"):
             cam.focus_at(0.5, 0.5)                              # no frame seen yet: the frame size is unknown
         cam.preview()
-        cam.focus_at(0.5, 0.25)
+        detail = cam.focus_at(0.5, 0.25)
+        assert detail == "changeafarea 512x170 (frame 1024x683)"          # shown in the app console, to calibrate the coordinates
         fake = FakeCamera.instances[0]
         assert fake.cfg["changeafarea"].value == "512x170"      # int(0.5*1024) x int(0.25*683)
         assert fake.cfg["autofocusdrive"].value == 1
@@ -213,7 +214,7 @@ def test_touch_focus_sends_pixel_coordinates_then_af(gp):
         with pytest.raises(CameraError, match="outside"):
             cam.focus_at(-0.1, 0.5)
         fake.cfg["changeafarea"].ro = True                      # camera refuses (e.g. not in live view)
-        with pytest.raises(CameraError, match="cannot set the AF area"):
+        with pytest.raises(CameraError, match="AF area 512x341 .* failed"):
             cam.focus_at(0.5, 0.5)
     finally:
         FakeCamera.__init__ = orig_init
@@ -231,3 +232,64 @@ def test_touch_focus_unavailable_without_af_area_control(gp):
             cam.focus_at(0.5, 0.5)
     finally:
         FakeCamera.capture_preview = lambda self: CamFile(b"\xff\xd8preview\xff\xd9")
+
+
+class Dying(FakeCamera):
+    """A camera that can be switched off: every query then fails like libgphoto2 does (-52 'Could not find the device')."""
+    dead = False
+
+    def _chk(self):
+        if self.dead:
+            raise GPhoto2Error("Could not find the requested device on the USB port", -52)
+
+    def get_single_config(self, name):
+        self._chk()
+        return super().get_single_config(name)
+
+    def set_single_config(self, name, w):
+        self._chk()
+        return super().set_single_config(name, w)
+
+    def capture_preview(self):
+        self._chk()
+        return super().capture_preview()
+
+    def capture(self, k):
+        self._chk()
+        return super().capture(k)
+
+
+def test_a_vanished_camera_raises_camera_lost_everywhere(gp, tmp_path):
+    """Regression: a dead USB device used to read as 'no settings' / 'no autofocus support' and was never noticed."""
+    from cameradeck.backend import CameraLost
+    gp.Camera = Dying
+    cam = GPhotoCamera("", gp_module=gp)
+    cam.connect()
+    assert cam.get_settings()
+    FakeCamera.instances[0].dead = True
+    for call in (cam.get_settings, cam.preview, cam.autofocus, lambda: cam.capture(str(tmp_path)),
+                 lambda: cam.set_setting("iso", "800")):
+        with pytest.raises(CameraLost):
+            call()
+    cam.disconnect()                                           # must not raise on a dead device
+
+
+def test_missing_control_is_not_a_lost_camera(gp):
+    from cameradeck.backend import CameraLost
+    gp.Camera = Dying
+    cam = GPhotoCamera("", gp_module=gp)
+    cam.connect()
+    del FakeCamera.instances[0].cfg["autofocusdrive"]
+    with pytest.raises(CameraError, match="no 'autofocusdrive' control") as ei:
+        cam.autofocus()
+    assert not isinstance(ei.value, CameraLost)
+
+
+def test_empty_answers_from_a_dead_device_count_as_lost(gp):
+    """If every config read comes back empty although settings were mapped at connect, the camera is not there."""
+    from cameradeck.backend import CameraLost
+    cam = GPhotoCamera("", gp_module=gp)
+    cam.connect()
+    cam._read = lambda name: None
+    with pytest.raises(CameraLost):
+        cam.get_settings()

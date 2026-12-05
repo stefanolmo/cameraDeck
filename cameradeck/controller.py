@@ -172,7 +172,8 @@ class CameraController(QObject):
 
     def _reconnect(self) -> bool:
         self._info("link lost, trying to reconnect…", "msg")
-        for i in range(RECONNECT_TRIES):
+        tries = getattr(self._backend, "reconnect_tries", RECONNECT_TRIES)
+        for i in range(tries):
             try:
                 self._backend.disconnect()
                 time.sleep(1.0 + i)
@@ -184,7 +185,7 @@ class CameraController(QObject):
                 self._push_settings()
                 return True
             except Exception as e:
-                self._info(f"reconnect {i + 1}/{RECONNECT_TRIES} failed: {e}", "error")
+                self._info(f"reconnect {i + 1}/{tries} failed: {e}", "error")
         return False
 
     def _push_settings(self) -> bool:
@@ -212,7 +213,9 @@ class CameraController(QObject):
             b.autofocus()
         elif op == "focus":
             self._info(f"touch AF at {cmd[1] * 100:.0f}%, {cmd[2] * 100:.0f}%", "tx")
-            b.focus_at(cmd[1], cmd[2])
+            detail = b.focus_at(cmd[1], cmd[2])
+            if detail:
+                self._info(detail, "info")
         elif op == "capture":
             self._shoot(cmd[1])
         elif op == "bracket":

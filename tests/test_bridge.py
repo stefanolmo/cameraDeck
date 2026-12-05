@@ -165,3 +165,39 @@ def test_server_logs_failures_to_stderr(srv, capsys):
         cam.preview()
     err = capsys.readouterr().err
     assert "GET /api/preview: camera error: camera not connected" in err
+
+
+def test_camera_switched_off_while_idle_and_back_on(srv, capsys):
+    """The reported bug: camera off while nobody was using it, then on again. The bridge kept the dead connection and every
+    request failed forever. Now a client connecting really queries the camera, drops the dead connection and builds a new one."""
+    first = RemoteCamera(srv.addr, "s3cret")
+    first.connect()
+    srv.cams[0].connected = False                                 # camera switched off, nothing noticed it
+    app = RemoteCamera(srv.addr, "s3cret")                        # the app's Connect button
+    info = app.connect()
+    assert "Z50II" in info.model and len(srv.cams) == 2           # a fresh camera object, not the dead one
+    assert app.preview()[:2] == b"\xff\xd8" and app.get_settings()["iso"].value == "400"
+    assert "camera lost" in capsys.readouterr().err
+
+
+def test_dead_connection_is_dropped_on_first_failure(srv):
+    cam = RemoteCamera(srv.addr, "s3cret")
+    cam.connect()
+    srv.cams[0].connected = False
+    with pytest.raises(CameraError):
+        cam.preview()
+    srv.cams[0].connected = True                                  # even if the old object would work again: it was dropped
+    assert cam.preview()[:2] == b"\xff\xd8" and len(srv.cams) == 2
+
+
+def test_refused_command_keeps_the_connection(srv):
+    cam = RemoteCamera(srv.addr, "s3cret")
+    cam.connect()
+    with pytest.raises(CameraError, match="invalid value"):
+        cam.set_setting("iso", "123")
+    cam.get_settings()
+    assert len(srv.cams) == 1                                     # a refused command is not a lost camera
+
+
+def test_remote_camera_waits_longer_for_the_camera_to_return():
+    assert RemoteCamera("pi.local").reconnect_tries >= 5

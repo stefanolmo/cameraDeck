@@ -15,6 +15,11 @@ class CameraError(Exception):
     """Any failure talking to the camera (link lost, camera busy, unsupported feature...)."""
 
 
+class CameraLost(CameraError):
+    """The camera itself is gone (switched off, cable pulled, link dropped), as opposed to refusing one command.
+    The connection object is dead: the owner must drop it and connect again from scratch."""
+
+
 # Logical setting keys used by the GUI -> label, and which are read-only.
 SETTING_LABELS = {
     "iso": "ISO",
@@ -83,9 +88,9 @@ class CameraBackend(abc.ABC):
     def set_live_view(self, on: bool) -> None:
         """Hook for cameras that must be told to start/stop the live view stream."""
 
-    def focus_at(self, x: float, y: float) -> None:
+    def focus_at(self, x: float, y: float) -> str | None:
         """Touch autofocus: move the AF area to (x, y), given as fractions 0..1 of the live view image
-        (0,0 = top left), then focus there. Needs live view on."""
+        (0,0 = top left), then focus there. Needs live view on. May return a short description of what was sent."""
         raise CameraError("touch autofocus is not supported by this camera/backend")
 
 

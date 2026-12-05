@@ -32,10 +32,15 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
-from .backend import CameraBackend, CameraError
+from .backend import CameraBackend, CameraError, CameraLost
 
 API_VERSION = 1
 MAX_BODY = 64 * 1024
+
+
+def log(msg: str) -> None:
+    sys.stderr.write(msg + "\n")                    # stderr = journalctl for the systemd service
+    sys.stderr.flush()
 
 
 class Bridge:
@@ -49,9 +54,14 @@ class Bridge:
 
     def _ensure(self) -> CameraBackend:
         if self.cam is None:
-            cam = self.factory()
-            self.info = cam.connect()
+            try:
+                cam = self.factory()
+                self.info = cam.connect()
+            except CameraError as e:
+                log(f"camera connect failed: {e}")
+                raise
             self.cam = cam
+            log(f"camera connected: {self.info.model} ({self.info.transport})")
         return self.cam
 
     def _drop(self) -> None:
@@ -67,12 +77,17 @@ class Bridge:
             cam = self._ensure()
             try:
                 return fn(cam)
-            except CameraError:
-                try:                                  # was it just a refused command, or is the camera gone?
-                    cam.get_settings()
-                except CameraError:
-                    self._drop()
+            except CameraLost as e:                   # switched off / cable pulled: the connection object is dead
+                log(f"camera lost: {e}")
+                self._drop()
                 raise
+            except CameraError as err:
+                try:                                  # a refused command, or a camera that stopped answering?
+                    cam.get_settings()
+                except CameraError as probe:
+                    log(f"camera not answering after an error ({probe}): dropping the connection")
+                    self._drop()
+                raise err
 
     def close(self) -> None:
         with self.lock:
@@ -141,8 +156,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _log_error(self, method: str, text: str) -> None:
         """Failures always go to stderr (= journalctl for the service), whatever --verbose says."""
-        sys.stderr.write(f"{method} {self.path}: {text}\n")
-        sys.stderr.flush()
+        log(f"{method} {self.path}: {text}")
 
     def do_GET(self):
         self._dispatch("GET")
@@ -153,7 +167,13 @@ class _Handler(BaseHTTPRequestHandler):
     # ---- routes
     def _get_api_info(self, _):
         br = self.server.bridge
-        br.call(lambda c: None)
+        # A client (re)connecting must never be handed a stale connection: really talk to the camera. If that finds it
+        # dead the connection is dropped and the second attempt builds a fresh one (this is what lets a camera that was
+        # switched off and on again come back without restarting anything).
+        try:
+            br.call(lambda c: c.get_settings())
+        except CameraLost:
+            br.call(lambda c: c.get_settings())
         self._json({"api": API_VERSION, **dataclasses.asdict(br.info)})
 
     def _get_api_settings(self, _):
@@ -190,8 +210,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _post_api_focus(self, body):
         x, y = float(body["x"]), float(body["y"])
-        self.server.bridge.call(lambda c: c.focus_at(x, y))
-        self._json({"ok": True})
+        detail = self.server.bridge.call(lambda c: c.focus_at(x, y))
+        self._json({"ok": True, "detail": detail or ""})
 
     def _post_api_liveview(self, body):
         on = bool(body["on"])

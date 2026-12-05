@@ -23,6 +23,7 @@ def split_address(address: str) -> tuple[str, int]:
 
 class RemoteCamera(CameraBackend):
     name = "bridge"
+    reconnect_tries = 8          # the controller keeps retrying ~40 s: time to switch the camera back on
 
     def __init__(self, address: str, token: str = "", timeout: float = 15.0):
         self.host, self.port = split_address(address)
@@ -115,8 +116,8 @@ class RemoteCamera(CameraBackend):
     def set_live_view(self, on: bool) -> None:
         self._json("POST", "/api/liveview", {"on": on})
 
-    def focus_at(self, x: float, y: float) -> None:
-        self._json("POST", "/api/focus", {"x": x, "y": y}, timeout=20.0)
+    def focus_at(self, x: float, y: float) -> str | None:
+        return self._json("POST", "/api/focus", {"x": x, "y": y}, timeout=20.0).get("detail") or None
 
     def capture(self, dest_dir: str | None) -> str | None:
         resp, data = self._request("POST", "/api/capture", {"download": dest_dir is not None}, timeout=120.0, retry=False)

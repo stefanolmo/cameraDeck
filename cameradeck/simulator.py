@@ -13,7 +13,7 @@ import time
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPen, QPolygonF
 
-from .backend import CameraBackend, CameraError, CameraInfo, Setting, check_unit_xy, parse_number, parse_shutter
+from .backend import CameraBackend, CameraError, CameraInfo, CameraLost, Setting, check_unit_xy, parse_number, parse_shutter
 
 SHUTTERS = ["30", "15", "8", "4", "2", "1", "1/2", "1/4", "1/8", "1/15", "1/30", "1/60", "1/125", "1/250", "1/500",
             "1/1000", "1/2000", "1/4000", "1/8000"]
@@ -64,7 +64,7 @@ class SimulatedCamera(CameraBackend):
 
     def _need(self) -> None:
         if not self.connected:
-            raise CameraError("camera not connected")
+            raise CameraLost("camera not connected")
 
     # ------------------------------------------------------------------------------------------------ settings
     def get_settings(self) -> dict[str, Setting]:
@@ -137,7 +137,7 @@ class SimulatedCamera(CameraBackend):
         self._need()
         self._n_previews += 1
         if self.fail_after is not None and self._n_previews > self.fail_after:
-            raise CameraError("link lost (simulated)")
+            raise CameraLost("link lost (simulated)")
         time.sleep(1.0 / self.fps)
         return self._jpeg(self._render(*self.size, time.monotonic() - self._t0), 75)
 
