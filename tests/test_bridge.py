@@ -155,3 +155,13 @@ def test_touch_focus_over_the_bridge(srv):
         cam.focus_at(5, 5)
     with pytest.raises(CameraError):
         RemoteCamera(srv.addr, "wrong").focus_at(0.5, 0.5)
+
+
+def test_server_logs_failures_to_stderr(srv, capsys):
+    cam = RemoteCamera(srv.addr, "s3cret")
+    cam.connect()
+    srv.cams[0].connected = False
+    with pytest.raises(CameraError):
+        cam.preview()
+    err = capsys.readouterr().err
+    assert "GET /api/preview: camera error: camera not connected" in err

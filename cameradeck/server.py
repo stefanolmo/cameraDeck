@@ -127,13 +127,22 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "not found"}, 404)
             route(body)
         except CameraError as e:
+            self._log_error(method, f"camera error: {e}")
             self._json({"error": str(e)}, 502)
         except (ValueError, KeyError, TypeError) as e:
+            self._log_error(method, f"bad request: {e}")
             self._json({"error": f"bad request: {e}"}, 400)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:                                     # never kill the connection thread silently
+            import traceback
+            self._log_error(method, traceback.format_exc().rstrip())
             self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+    def _log_error(self, method: str, text: str) -> None:
+        """Failures always go to stderr (= journalctl for the service), whatever --verbose says."""
+        sys.stderr.write(f"{method} {self.path}: {text}\n")
+        sys.stderr.flush()
 
     def do_GET(self):
         self._dispatch("GET")

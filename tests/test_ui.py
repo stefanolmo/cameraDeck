@@ -154,7 +154,7 @@ def test_click_on_live_view_focuses_there(win):
     assert want is not None and abs(want[0] - 0.5) > 0.1         # an off-centre click, so the test can tell it apart from the default
     QTest.mouseClick(win.view, Qt.LeftButton, Qt.NoModifier, pos)
     assert pump(lambda: abs(cam.af_point[0] - want[0]) < 1e-6 and abs(cam.af_point[1] - want[1]) < 1e-6)
-    assert "touch AF at" in win.console.log.toPlainText()
+    assert pump(lambda: "touch AF at" in win.console.log.toPlainText())
     assert win.view.focus_mark is not None
     win.view.grab()                                              # the marker paints
     win.console.log.clear()                                      # switched off: clicks do nothing
@@ -184,3 +184,40 @@ def test_image_to_widget_inverts_widget_to_image_even_when_zoomed(win):
     win.view.zoom = 8.0
     win.view.center = QPointF(0.9, 0.9)
     assert win.view.image_to_widget(0.1, 0.1) is None            # outside the zoomed window: no marker
+
+
+def test_errors_surface_in_the_console_tab_and_status_bar(tmp_path):
+    w = MainWindow(QSettings(str(tmp_path / "p.ini"), QSettings.IniFormat))
+    w._sim_factory = lambda: SimulatedCamera(fps=300, fail_after=0)      # every live view frame fails
+    w.show()
+    w.source_combo.setCurrentIndex(w.source_combo.findData("sim"))
+    w.toggle_connection()
+    assert pump(lambda: w.connected and w.settings)
+    w.tabs.setCurrentIndex(0)                                            # looking at the Shots tab
+    w.live_btn.click()
+    assert pump(lambda: w.tabs.currentWidget() is w.console)
+    assert "link lost" in w.statusBar().currentMessage()
+    w.close()
+
+
+def test_watchdog_explains_a_silent_live_view(tmp_path, monkeypatch):
+    import cameradeck.mainwindow as mw
+    monkeypatch.setattr(mw.QTimer, "singleShot", staticmethod(lambda ms, fn: fn()))   # fire the 6 s watchdog at once
+    w = MainWindow(QSettings(str(tmp_path / "p.ini"), QSettings.IniFormat))
+
+    class Silent(SimulatedCamera):
+        def preview(self):
+            import time
+            time.sleep(30)                                               # a camera that never answers
+
+    w._sim_factory = lambda: Silent()
+    w.show()
+    w.source_combo.setCurrentIndex(w.source_combo.findData("sim"))
+    w.toggle_connection()
+    assert pump(lambda: w.connected)
+    w.live_btn.click()
+    pump(lambda: False, timeout=0.2)
+    assert "no live view frame" in w.console.log.toPlainText()
+    assert "journalctl" in w.console.log.toPlainText() and "No live view frames yet" in w.view.placeholder
+    w.cam._stop.set()
+    w.close()

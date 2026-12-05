@@ -310,7 +310,7 @@ class MainWindow(QMainWindow):
         c.captured.connect(self._on_captured)
         c.failed.connect(self._on_failed)
         c.busy.connect(self._on_busy)
-        c.message.connect(self.console.append)
+        c.message.connect(self._on_message)
         c.fps.connect(lambda f: setattr(self.view, "fps", f))
         self.connect_btn.clicked.connect(self.toggle_connection)
         self.source_combo.currentIndexChanged.connect(self._on_source_changed)
@@ -446,6 +446,20 @@ class MainWindow(QMainWindow):
             self.exp_hint.setText("")
         self._refresh_ui()
 
+    def _on_message(self, text: str, kind: str) -> None:
+        self.console.append(text, kind)
+        if kind == "error":                                  # failures must not hide in a tab nobody is looking at
+            self.statusBar().showMessage(text, 12000)
+            self.tabs.setCurrentWidget(self.console)
+
+    def _live_watchdog(self) -> None:
+        if self.live_btn.isChecked() and self.view.image is None and self.connected:
+            self.view.placeholder = "No live view frames yet.\nSee the Console tab and the camera / bridge log."
+            self.view.update()
+            self.console.append("no live view frame after 6 s: the camera or the bridge is not delivering images "
+                                "(on the Pi: journalctl -u cameradeck-bridge -n 30 --no-pager)", "error")
+            self.tabs.setCurrentWidget(self.console)
+
     def _on_frame(self, img: QImage) -> None:
         if self.live_btn.isChecked():
             self.view.set_frame(img)
@@ -542,6 +556,7 @@ class MainWindow(QMainWindow):
         if on:
             self.view.placeholder = "Waiting for the first frame…"
             self.view.update()
+            QTimer.singleShot(6000, self._live_watchdog)
         else:
             self.view.clear()
         if self.connected and not self.shooting:
