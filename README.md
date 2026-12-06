@@ -101,7 +101,7 @@ Join "CameraDeck" from the PC and use address `10.42.0.1:8080` (the NetworkManag
 the app connects; the app keeps retrying for ~40 s on its own. Just switch the camera back on. The service log (`journalctl -u cameradeck-bridge`) shows `camera lost` / `camera connected`.
 
 **Touch AF tips:** set the camera's AF-area mode to **single-point** (not auto-area / subject detection, where the camera chooses the target itself and ignores the point).
-The app console prints what was sent (`changeafarea 512x341 (frame 1024x683)`). If the focus lands in the wrong place the coordinate space is probably not the preview's pixel size:
+The app console prints what was sent (`changeafarea 3000x2000 (grid 6000x4000, preview 1024x683)`). If the focus lands in the wrong place the coordinate space of your body may differ from the Z50II grid (6000x4000, measured):
 try `CAMERADECK_AF_FRAME=WxH` (for the bridge: `sudo systemctl edit cameradeck-bridge`, add `[Service]` / `Environment=CAMERADECK_AF_FRAME=6000x4000`, then restart it).
 
 Other tips: use **JPEG Basic/Normal** or untick *Download pictures* for timelapses, keep the interval ≥ 5 s with downloads, disable the camera's auto power-off,

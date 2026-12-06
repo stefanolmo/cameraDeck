@@ -31,6 +31,12 @@ READONLY_KEYS = {"program", "battery"}
 # libgphoto2 error codes that mean "the camera is gone" (GP_ERROR_IO, _IO_READ, _IO_WRITE, _IO_USB_FIND), not "command refused"
 LOST_CODES = {-7, -34, -35, -52}
 
+# Coordinate space of Nikon 'changeafarea' on the Z50II, measured on the real camera: 2000x1400 lands on the upper-left
+# thirds intersection, 3000x2000 at the centre, 5000x3500 near the bottom-right corner => about 6000x4000 (3:2).
+# It is independent of the live view JPEG size. Override with CAMERADECK_AF_FRAME=WxH.
+AF_GRID = (6000, 4000)
+AF_SETTLE_S = 0.4
+
 
 def _load_gp():
     try:
@@ -258,7 +264,7 @@ class GPhotoCamera(CameraBackend):
             raise CameraError("touch autofocus needs the live view running (no frame received yet)")
         if "changeafarea" not in self._extra_names():
             raise CameraError("this camera/driver has no AF-area control ('changeafarea'): set the AF point on the camera")
-        w, h = self._frame_size
+        w, h = AF_GRID                      # measured on a Z50II: NOT the preview JPEG size (see AF_GRID)
         forced = os.environ.get("CAMERADECK_AF_FRAME", "")
         if "x" in forced:
             try:
@@ -266,8 +272,10 @@ class GPhotoCamera(CameraBackend):
             except ValueError:
                 pass
         px, py = min(int(x * w), w - 1), min(int(y * h), h - 1)
-        detail = f"changeafarea {px}x{py} (frame {w}x{h}{', forced' if forced else ''})"
-        self._set_raw("changeafarea", f"{px}x{py}", f"AF area {px}x{py} (frame {w}x{h})")
+        pw, ph = self._frame_size
+        detail = f"changeafarea {px}x{py} (grid {w}x{h}, preview {pw}x{ph}{', forced' if forced else ''})"
+        self._set_raw("changeafarea", f"{px}x{py}", f"AF area {px}x{py} (grid {w}x{h})")
+        time.sleep(AF_SETTLE_S)             # the camera needs a moment to move the box before the AF drive uses it
         self.autofocus()
         return detail
 

@@ -193,6 +193,8 @@ def _jpeg(w, h):
 def test_touch_focus_sends_pixel_coordinates_then_af(gp):
     FakeCamera.capture_preview = lambda self: CamFile(_jpeg(1024, 683))
     orig_init = FakeCamera.__init__
+    import cameradeck.gphoto as gmod
+    gmod.AF_SETTLE_S = 0
 
     def init(self):
         orig_init(self)
@@ -205,16 +207,16 @@ def test_touch_focus_sends_pixel_coordinates_then_af(gp):
             cam.focus_at(0.5, 0.5)                              # no frame seen yet: the frame size is unknown
         cam.preview()
         detail = cam.focus_at(0.5, 0.25)
-        assert detail == "changeafarea 512x170 (frame 1024x683)"          # shown in the app console, to calibrate the coordinates
+        assert detail == "changeafarea 3000x1000 (grid 6000x4000, preview 1024x683)"          # shown in the app console, to calibrate the coordinates
         fake = FakeCamera.instances[0]
-        assert fake.cfg["changeafarea"].value == "512x170"      # int(0.5*1024) x int(0.25*683)
+        assert fake.cfg["changeafarea"].value == "3000x1000"     # fractions of the camera grid, not of the preview
         assert fake.cfg["autofocusdrive"].value == 1
         cam.focus_at(1.0, 1.0)
-        assert fake.cfg["changeafarea"].value == "1023x682"     # clamped inside the frame
+        assert fake.cfg["changeafarea"].value == "5999x3999"     # clamped inside the grid
         with pytest.raises(CameraError, match="outside"):
             cam.focus_at(-0.1, 0.5)
         fake.cfg["changeafarea"].ro = True                      # camera refuses (e.g. not in live view)
-        with pytest.raises(CameraError, match="AF area 512x341 .* failed"):
+        with pytest.raises(CameraError, match="AF area 3000x2000 .* failed"):
             cam.focus_at(0.5, 0.5)
     finally:
         FakeCamera.__init__ = orig_init
