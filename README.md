@@ -132,3 +132,19 @@ To support another transport or camera, implement `CameraBackend` (7 methods) an
 
 Video recording, bulb/long exposures, manual focus drive (`manualfocusdrive`), motion-triggered shooting, burst, RAW preview, camera menu settings beyond those listed, Windows/macOS packaging (the code is portable, but libgphoto2 is not
 convenient there).
+
+
+## Changing the Raspberry Pi's Wi-Fi (setup hotspot)
+
+`install-pi.sh` also installs `cameradeck-wifi-setup`. It watches the Pi's network; if the Pi has been offline for 45 s
+(new place, router off), it opens a hotspot **`CameraDeck-Setup`** (password in `/etc/cameradeck/setup-password`, printed by the installer).
+
+1. Join `CameraDeck-Setup` with your phone. The setup page usually opens by itself; otherwise browse to `http://10.42.0.1/`.
+2. Pick the Wi-Fi (or type a hidden one), enter its password, **Connect**.
+3. The hotspot switches off while the Pi tries the network. On success reconnect the phone and the PC to that network.
+   On failure (wrong password, out of range) the hotspot comes back after about a minute and the page shows the error.
+4. If nobody connects to the hotspot for 5 minutes the Pi tries its known networks again (router back after a power cut), then reopens the hotspot.
+
+Notes: needs NetworkManager (Raspberry Pi OS Bookworm/Trixie). The Pi has one radio: it cannot scan while it is a hotspot, so the list of
+networks is taken just before the hotspot starts ("Scan again" restarts it). Networks that need a login page (hotels) are not supported.
+**Written and tested against a simulated `nmcli` only; not yet tried on a real Pi.**  Logs: `journalctl -u cameradeck-wifi-setup -f`.

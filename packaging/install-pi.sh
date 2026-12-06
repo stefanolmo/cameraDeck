@@ -10,6 +10,8 @@ PORT="${PORT:-8080}"
 echo "==> Packages (needs sudo)"
 sudo apt-get update
 sudo apt-get install -y python3 python3-gphoto2 gphoto2 openssl
+# NetworkManager's hotspot ("shared" mode) needs dnsmasq-base for DHCP; harmless if already there
+sudo apt-get install -y dnsmasq-base || true
 
 echo "==> Bridge code in /opt/cameradeck"
 sudo install -d /opt/cameradeck /etc/cameradeck
@@ -59,7 +61,40 @@ sudo systemctl restart cameradeck-bridge.service      # restart, not --now: an a
 sleep 2
 systemctl --no-pager --lines=6 status cameradeck-bridge.service || true
 
+if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then
+    echo "==> Wi-Fi setup hotspot (when no known network is found the Pi opens 'CameraDeck-Setup')"
+    if [ ! -s /etc/cameradeck/setup-password ]; then
+        openssl rand -hex 5 | sudo tee /etc/cameradeck/setup-password >/dev/null      # 10 characters, typed once on the phone
+    fi
+    sudo chmod 600 /etc/cameradeck/setup-password
+    sudo install -d /etc/NetworkManager/dnsmasq-shared.d
+    # every name resolves to the Pi while the hotspot is up: phones then open the setup page by themselves ("sign in to network")
+    echo 'address=/#/10.42.0.1' | sudo tee /etc/NetworkManager/dnsmasq-shared.d/cameradeck-captive.conf >/dev/null
+    sudo tee /etc/systemd/system/cameradeck-wifi-setup.service >/dev/null <<UNIT
+[Unit]
+Description=Camera Deck Wi-Fi setup hotspot
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Environment=PYTHONPATH=/opt/cameradeck
+ExecStart=/usr/bin/python3 -m cameradeck.wifisetup --password-file /etc/cameradeck/setup-password
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    sudo systemctl daemon-reload
+    sudo systemctl enable cameradeck-wifi-setup.service
+    sudo systemctl restart cameradeck-wifi-setup.service
+    WIFI_NOTE="Wi-Fi setup hotspot:  network 'CameraDeck-Setup', password  $(sudo cat /etc/cameradeck/setup-password)  (page: http://10.42.0.1/)"
+else
+    WIFI_NOTE="Wi-Fi setup hotspot NOT installed: NetworkManager is not active on this system."
+fi
+
 echo
 echo "Done. In Camera Deck choose 'Raspberry Pi bridge', address  $(hostname).local:$PORT  (or the Pi's IP), token:"
 echo "    $(sudo cat /etc/cameradeck/token)"
-echo "Logs:  journalctl -u cameradeck-bridge -f"
+echo "$WIFI_NOTE"
+echo "Logs:  journalctl -u cameradeck-bridge -f   |   journalctl -u cameradeck-wifi-setup -f"
