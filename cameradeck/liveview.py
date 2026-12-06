@@ -29,14 +29,42 @@ def histogram(rgb: np.ndarray, bins: int = 64) -> tuple[np.ndarray, float, float
     return h / max(1, h.max()), 100.0 * float((luma >= 250).sum()) / n, 100.0 * float((luma <= 5).sum()) / n
 
 
-def peaking_mask(rgb: np.ndarray, threshold: float = 38.0) -> np.ndarray:
-    """Boolean mask of high local contrast (a cheap focus-peaking: gradient magnitude of the luma)."""
+PEAK_WIDTH = 960          # peaking is computed at this width: a coarser image hides slight defocus
+
+
+def _window(g: np.ndarray, radius: int, fn) -> np.ndarray:
+    """Separable sliding max/min over (2*radius+1)^2 pixels."""
+    out = g
+    for axis in (0, 1):
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (radius, radius)
+        p = np.pad(out, pad, mode="edge")
+        n = out.shape[axis]
+        acc = None
+        for k in range(2 * radius + 1):
+            sl = p[k:k + n, :] if axis == 0 else p[:, k:k + n]
+            acc = sl if acc is None else fn(acc, sl)
+        out = acc
+    return out
+
+
+def peaking_mask(rgb: np.ndarray, sharpness: float = 0.5, min_contrast: float = 22.0) -> np.ndarray:
+    """Focus peaking: pixels on an edge that is both contrasty and STEEP.
+
+    Edge strength alone cannot tell a sharp edge from a blurred one (a defocused high-contrast edge still has a big
+    gradient). The discriminator is how much of the local contrast is crossed in a single pixel step:
+    ~1 for an in-focus edge, falling quickly as the edge smears over several pixels.
+    `sharpness` (0..1) is the fraction required: higher = stricter."""
     g = rgb @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
-    gx = np.abs(np.diff(g, axis=1))[:-1, :]
-    gy = np.abs(np.diff(g, axis=0))[:, :-1]
-    m = np.zeros(g.shape, dtype=bool)
-    m[:-1, :-1] = (gx + gy) > threshold
-    return m
+    step = np.zeros_like(g)
+    dx = np.abs(g[:, 1:] - g[:, :-1])
+    dy = np.abs(g[1:, :] - g[:-1, :])
+    step[:, 1:] = dx
+    step[:, :-1] = np.maximum(step[:, :-1], dx)
+    step[1:, :] = np.maximum(step[1:, :], dy)
+    step[:-1, :] = np.maximum(step[:-1, :], dy)
+    contrast = _window(g, 3, np.maximum) - _window(g, 3, np.minimum)       # local range over a 7x7 neighbourhood
+    return (contrast >= min_contrast) & (step >= sharpness * contrast)
 
 
 class LiveView(QWidget):
@@ -50,6 +78,7 @@ class LiveView(QWidget):
         self.grid = 1
         self.show_hist = True
         self.show_peaking = False
+        self.peak_sharpness = 0.5             # 0..1, higher = only the steepest edges
         self.show_clip = True
         self.fps = 0.0
         self.zoom = 1.0
@@ -71,7 +100,7 @@ class LiveView(QWidget):
             rgb = image_to_rgb(img, 320)
             self.hist, self.clip_hi, self.clip_lo = histogram(rgb)
             if self.show_peaking:
-                m = peaking_mask(rgb)
+                m = peaking_mask(image_to_rgb(img, min(PEAK_WIDTH, img.width())), self.peak_sharpness)
                 a = np.zeros(m.shape + (4,), dtype=np.uint8)
                 a[m] = (248, 113, 113, 230)
                 self._peak_img = QImage(a.data, m.shape[1], m.shape[0], m.shape[1] * 4, QImage.Format_RGBA8888).copy()

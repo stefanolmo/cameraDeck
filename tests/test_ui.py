@@ -221,3 +221,34 @@ def test_watchdog_explains_a_silent_live_view(tmp_path, monkeypatch):
     assert "journalctl" in w.console.log.toPlainText() and "No live view frames yet" in w.view.placeholder
     w.cam._stop.set()
     w.close()
+
+
+def _edge_image(blur: int, w: int = 960, h: int = 640):
+    import numpy as np
+    x = np.zeros(w, dtype=np.float32)
+    x[w // 2:] = 200.0
+    if blur:
+        k = np.ones(blur, dtype=np.float32) / blur
+        x = np.convolve(np.pad(x, blur, mode="edge"), k, mode="same")[blur:-blur]
+    row = np.clip(x + 30, 0, 255).astype(np.uint8)
+    return np.repeat(np.repeat(row[None, :, None], h, 0), 3, 2)
+
+
+def test_peaking_separates_sharp_from_blurred_edges():
+    from cameradeck.liveview import peaking_mask
+    sharp = peaking_mask(_edge_image(0)).sum()
+    assert sharp > 500                                   # the sharp edge is flagged
+    assert peaking_mask(_edge_image(3)).sum() < sharp * 0.1     # slight defocus (3 px ramp) is not
+    assert peaking_mask(_edge_image(8)).sum() == 0       # strong defocus is not
+    flat = _edge_image(0) * 0 + 100
+    assert peaking_mask(flat).sum() == 0                 # no contrast, no peaking
+
+
+def test_peaking_speed():
+    import time
+    from cameradeck.liveview import peaking_mask
+    img = _edge_image(0)
+    t = time.perf_counter()
+    for _ in range(5):
+        peaking_mask(img)
+    assert (time.perf_counter() - t) / 5 < 0.15
