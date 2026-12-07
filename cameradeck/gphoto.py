@@ -332,45 +332,64 @@ class GPhotoCamera(CameraBackend):
         val = (qmap or {}).get(val, val).upper()
         return "+" in val and ("RAW" in val or "NEF" in val)
 
-    def _find_jpeg(self, folder: str, raw_name: str) -> str | None:
-        """Name of the JPEG saved next to `raw_name` on the card (it shows up a moment after the RAW), or None."""
+    def _find_jpeg(self, folder: str, raw_name: str) -> tuple[str, str] | None:
+        """(folder, name) of the JPEG saved with `raw_name`, or None.
+
+        The camera announces each file it writes as an 'object added' event: the same mechanism that told libgphoto2 about the
+        RAW, so it works wherever the first file was reported. Listing the card folder is only the second try: some bodies
+        answer it with 'Unsupported operation'. Never raises: a missing JPEG must not fail the shot."""
+        gp, cam = self.gp, self._need()
         stem = os.path.splitext(raw_name)[0].lower()
+
+        def is_match(n: str) -> bool:
+            return os.path.splitext(n)[0].lower() == stem and n.lower().endswith((".jpg", ".jpeg"))
+
         deadline = time.monotonic() + JPEG_WAIT_S
-        while True:
-            for entry in self._need().folder_list_files(folder):
+        try:
+            while time.monotonic() < deadline:
+                kind, data = cam.wait_for_event(500)
+                if kind == gp.GP_EVENT_FILE_ADDED and is_match(str(data.name)):
+                    return str(data.folder), str(data.name)
+        except (gp.GPhoto2Error, AttributeError):
+            pass                                                # no event support: try the listing
+        try:
+            for entry in cam.folder_list_files(folder):
                 n = str(entry[0] if isinstance(entry, (tuple, list)) else entry)
-                if os.path.splitext(n)[0].lower() == stem and n.lower().endswith((".jpg", ".jpeg")):
-                    return n
-            if time.monotonic() >= deadline:
-                return None
-            time.sleep(0.3)
+                if is_match(n):
+                    return folder, n
+        except (gp.GPhoto2Error, AttributeError):
+            pass
+        return None
 
     def capture(self, dest_dir: str | None) -> str | None:
         cam = self._need()
         gp = self.gp
+        step = "setup"
         try:
             # RAW+JPEG with download: both files must land on the CARD (the RAW stays there), the PC gets the JPEG.
             dual = dest_dir is not None and self._raw_plus_jpeg()
             self._try_set("capturetarget", "Internal RAM" if dest_dir is not None and not dual else "Memory card")
             was_live = self._live
+            step = "shutter release"
             path = cam.capture(gp.GP_CAPTURE_IMAGE)
+            step = "download"
             if dest_dir is None:
                 return None
-            name = path.name
+            folder, name = path.folder, path.name
             if dual and not name.lower().endswith((".jpg", ".jpeg")):
-                name = self._find_jpeg(path.folder, name) or name       # no JPEG found: fall back to what was reported
+                folder, name = self._find_jpeg(folder, name) or (folder, name)      # none found: fall back to the reported file
             os.makedirs(dest_dir, exist_ok=True)
             target = os.path.join(dest_dir, name)
             if os.path.exists(target):
                 base, ext = os.path.splitext(name)
                 target = os.path.join(dest_dir, f"{base}_{int(time.time())}{ext}")
-            cam.file_get(path.folder, name, gp.GP_FILE_TYPE_NORMAL).save(target)
+            cam.file_get(folder, name, gp.GP_FILE_TYPE_NORMAL).save(target)
             if was_live:
                 self._live = False
                 self.set_live_view(True)                           # some bodies drop the viewfinder after a shot
             return target
         except gp.GPhoto2Error as e:
-            raise self._err(e, "capture failed") from e
+            raise self._err(e, f"capture failed at {step}") from e
 
 
 def diagnose(address: str) -> str:
