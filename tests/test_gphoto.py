@@ -305,3 +305,41 @@ def test_no_camera_attached_gives_an_understandable_error(gp):
     gp.Camera = Nothing
     with pytest.raises(CameraError, match="no camera found on USB.*cable"):
         GPhotoCamera("", gp_module=gp).connect()
+
+
+def _quality_cam(gp, model_line, labels, current):
+    class Q(FakeCamera):
+        def __init__(self):
+            super().__init__()
+            self.cfg["imagequality"] = Widget(current, labels)
+        def get_summary(self): return f"Manufacturer: Nikon Corporation\nModel: {model_line}\n  Serial Number: 'X'\nDevice Version: 1"
+    gp.Camera = Q
+    cam = GPhotoCamera("", gp_module=gp)
+    cam.connect()
+    return cam
+
+
+def test_z50ii_quality_names_are_translated_both_ways(gp):
+    """Measured on a real Z50II with libgphoto2 2.5.31: its labels are shifted (camera on JPEG Fine reports 'NEF (Raw)')."""
+    from cameradeck.gphoto import Z50II_QUALITY_LIBRARY, Z50II_QUALITY_REAL
+    cam = _quality_cam(gp, "Z 50_2", Z50II_QUALITY_LIBRARY, "NEF (Raw)")
+    q = cam.get_settings()["quality"]
+    assert q.value == "JPEG Fine" and q.choices == Z50II_QUALITY_REAL and not q.readonly
+    cam.set_setting("quality", "RAW")
+    assert cam.cam.cfg["imagequality"].value == "NEF+Fine"                 # code 0x07 = RAW on the real camera
+    assert cam.get_settings()["quality"].value == "RAW"
+    cam.set_setting("quality", "RAW + JPEG Fine")
+    assert cam.cam.cfg["imagequality"].value == "Unknown value 000c"
+    assert cam.get_settings()["quality"].value == "RAW + JPEG Fine"
+    cam.set_setting("quality", "JPEG Normal")
+    assert cam.cam.cfg["imagequality"].value == "JPEG Fine"                # code 0x02
+
+
+def test_quality_names_untouched_for_other_bodies_or_a_library_that_knows_the_camera(gp):
+    from cameradeck.gphoto import Z50II_QUALITY_LIBRARY
+    other = _quality_cam(gp, "Z 50", Z50II_QUALITY_LIBRARY, "NEF (Raw)")           # original Z50: same labels, not remapped
+    assert other.get_settings()["quality"].value == "NEF (Raw)"
+    newer = _quality_cam(gp, "Z 50_2", ["JPEG Basic", "JPEG Normal", "JPEG Fine", "NEF (RAW)"], "NEF (RAW)")
+    assert newer.get_settings()["quality"].choices[-1] == "NEF (RAW)"             # library already correct: leave alone
+    newer.set_setting("quality", "JPEG Fine")
+    assert newer.cam.cfg["imagequality"].value == "JPEG Fine"

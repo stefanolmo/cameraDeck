@@ -580,7 +580,7 @@ class MainWindow(QMainWindow):
         if not self.connected:
             return
         n = self.tl_count.value()
-        if self.download_chk.isChecked() and self.settings.get("quality") and "NEF" in self.settings["quality"].value \
+        if self.download_chk.isChecked() and self.settings.get("quality") and ("NEF" in self.settings["quality"].value or "RAW" in self.settings["quality"].value.upper()) \
                 and self.tl_interval.value() < 10:
             if QMessageBox.question(self, "Timelapse",
                                     "RAW files are large and Wi-Fi is slow: with an interval under 10 s many shots will be skipped.\n"

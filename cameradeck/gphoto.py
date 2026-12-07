@@ -38,6 +38,16 @@ AF_GRID = (6000, 4000)
 AF_SETTLE_S = 0.4
 
 
+# Image quality on the Z50II. libgphoto2 2.5.31 (Raspberry Pi OS) predates this body and labels its codes with the names of an
+# older Nikon generation: the property (0x5004) works, only the NAMES are wrong. Measured on a real Z50II by setting each entry
+# and reading the camera's display. It is applied only when the library presents exactly this list, so a newer libgphoto2 that
+# names the codes correctly is left alone.
+Z50II_QUALITY_LIBRARY = ["JPEG Basic", "JPEG Fine", "NEF (Raw)", "NEF+Fine",
+                         "Unknown value 0008", "Unknown value 000a", "Unknown value 000c"]
+Z50II_QUALITY_REAL = ["JPEG Basic", "JPEG Normal", "JPEG Fine", "RAW",
+                      "RAW + JPEG Basic", "RAW + JPEG Normal", "RAW + JPEG Fine"]
+
+
 def _load_gp():
     try:
         import gphoto2 as gp
@@ -58,6 +68,7 @@ class GPhotoCamera(CameraBackend):
         self._live = False
         self._frame_size: tuple[int, int] | None = None          # size of the last live view frame (coordinates of touch AF)
         self.generic_driver = False                             # True if the model-specific driver was missing
+        self.model = ""
 
     @property
     def port(self) -> str:
@@ -107,11 +118,12 @@ class GPhotoCamera(CameraBackend):
                                   f"and check its USB mode is not 'mass storage' [gphoto2 {e.code}]") from e
             raise CameraError(f"cannot connect to {self.port or 'USB camera'}: {e}") from e
         info = CameraInfo("Nikon camera", transport=self.port or "usb")
+        self.model = ""
         for line in summary.splitlines():
             k, _, v = line.partition(":")
             k, v = k.strip().lower(), v.strip()
             if k == "model" and v:
-                info.model = v
+                info.model = self.model = v
             elif k in ("serial number", "serialnumber"):
                 info.serial = v.strip("'")
             elif k in ("device version", "deviceversion"):
@@ -173,6 +185,19 @@ class GPhotoCamera(CameraBackend):
             pass
         return val, choices, w
 
+    def _choices_of(self, w) -> list[str]:
+        try:
+            return [str(w.get_choice(i)) for i in range(w.count_choices())]
+        except self.gp.GPhoto2Error:
+            return []
+
+    def _quality_map(self, choices: list[str]) -> dict[str, str] | None:
+        """library label -> real label, when this is a Z50II seen through an old libgphoto2 (see Z50II_QUALITY_*)."""
+        norm = "".join(c for c in self.model.lower() if c.isalnum())
+        if "z502" in norm and choices == Z50II_QUALITY_LIBRARY:
+            return dict(zip(Z50II_QUALITY_LIBRARY, Z50II_QUALITY_REAL))
+        return None
+
     def get_settings(self) -> dict[str, Setting]:
         self._need()
         out: dict[str, Setting] = {}
@@ -181,6 +206,9 @@ class GPhotoCamera(CameraBackend):
             if r is None:
                 continue
             val, choices, w = r
+            qmap = self._quality_map(choices) if key == "quality" else None
+            if qmap:
+                val, choices = qmap.get(val, val), list(Z50II_QUALITY_REAL)
             ro = key in READONLY_KEYS
             try:
                 ro = ro or bool(w.get_readonly())
@@ -197,6 +225,10 @@ class GPhotoCamera(CameraBackend):
         if name is None:
             raise CameraError(f"this camera has no '{key}' setting")
         w = self._widget(name)
+        if key == "quality" and w is not None:
+            qmap = self._quality_map(self._choices_of(w))
+            if qmap:
+                value = {v: k for k, v in qmap.items()}.get(value, value)
         try:
             w.set_value(value)
             try:
