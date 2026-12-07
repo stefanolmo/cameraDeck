@@ -86,7 +86,12 @@ class RemoteCamera(CameraBackend):
 
     # ---------------------------------------------------------------------------------------------------- CameraBackend
     def connect(self) -> CameraInfo:
-        d = self._json("GET", "/api/info", timeout=30.0)         # the bridge may have to (re)connect to the camera
+        try:
+            d = self._json("GET", "/api/info", timeout=30.0)     # the bridge may have to (re)connect to the camera
+        except CameraError as e:
+            if "unreachable" in str(e) or "token" in str(e):
+                raise
+            raise CameraError(f"the bridge answers, but it has no camera: {e}") from e
         if d.get("api") != API_VERSION:
             raise CameraError(f"bridge speaks API {d.get('api')}, this app needs {API_VERSION}: update both")
         return CameraInfo(d.get("model", "camera"), d.get("serial", ""), d.get("firmware", ""),

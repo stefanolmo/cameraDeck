@@ -102,6 +102,9 @@ class GPhotoCamera(CameraBackend):
             summary = str(self.cam.get_summary())
         except gp.GPhoto2Error as e:
             self.cam = None
+            if not self.port and getattr(e, "code", None) in (-105, -52):       # nothing answered on any USB port
+                raise CameraError("no camera found on USB: connect it with the USB cable, switch it on, "
+                                  f"and check its USB mode is not 'mass storage' [gphoto2 {e.code}]") from e
             raise CameraError(f"cannot connect to {self.port or 'USB camera'}: {e}") from e
         info = CameraInfo("Nikon camera", transport=self.port or "usb")
         for line in summary.splitlines():

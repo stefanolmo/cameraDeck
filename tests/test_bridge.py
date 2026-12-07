@@ -227,3 +227,12 @@ def test_wifi_name_parses_nmcli_and_survives_missing_tools(monkeypatch):
         raise FileNotFoundError(cmd[0])
     monkeypatch.setattr(subprocess, "run", missing)
     assert srvmod.wifi_name() == ""
+
+
+def test_bridge_without_camera_is_reported_as_such(srv):
+    srv.bridge.factory = lambda: (_ for _ in ()).throw(CameraError("no camera found on USB: connect it"))
+    srv.bridge.close()
+    with pytest.raises(CameraError, match="bridge answers, but it has no camera: no camera found"):
+        RemoteCamera(srv.addr, "s3cret").connect()
+    with pytest.raises(CameraError, match="token"):
+        RemoteCamera(srv.addr, "wrong").connect()          # a bad token keeps its own message

@@ -295,3 +295,13 @@ def test_empty_answers_from_a_dead_device_count_as_lost(gp):
     cam._read = lambda name: None
     with pytest.raises(CameraLost):
         cam.get_settings()
+
+
+def test_no_camera_attached_gives_an_understandable_error(gp):
+    """Bridge reachable but nothing plugged into the Pi: libgphoto2 says -105 (also for the generic fallback)."""
+    class Nothing(FakeCamera):
+        def init(self): raise GPhoto2Error("Unknown model", -105)
+
+    gp.Camera = Nothing
+    with pytest.raises(CameraError, match="no camera found on USB.*cable"):
+        GPhotoCamera("", gp_module=gp).connect()
