@@ -90,7 +90,7 @@ class RemoteCamera(CameraBackend):
         if d.get("api") != API_VERSION:
             raise CameraError(f"bridge speaks API {d.get('api')}, this app needs {API_VERSION}: update both")
         return CameraInfo(d.get("model", "camera"), d.get("serial", ""), d.get("firmware", ""),
-                          f"bridge {self.host}:{self.port} / {d.get('transport', '')}")
+                          f"bridge {self.host}:{self.port} / {d.get('transport', '')}", d.get("wifi", ""))
 
     def disconnect(self) -> None:
         try:

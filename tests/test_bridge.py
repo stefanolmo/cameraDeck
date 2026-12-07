@@ -201,3 +201,29 @@ def test_refused_command_keeps_the_connection(srv):
 
 def test_remote_camera_waits_longer_for_the_camera_to_return():
     assert RemoteCamera("pi.local").reconnect_tries >= 5
+
+
+def test_wifi_name_is_reported_to_the_client(srv, monkeypatch):
+    from cameradeck import server as srvmod
+    monkeypatch.setattr(srvmod, "wifi_name", lambda: "Casa Mia")
+    info = RemoteCamera(srv.addr, "s3cret").connect()
+    assert info.network == "Casa Mia"
+    monkeypatch.setattr(srvmod, "wifi_name", lambda: "")
+    assert RemoteCamera(srv.addr, "s3cret").connect().network == ""          # wired / unknown: nothing shown
+
+
+def test_wifi_name_parses_nmcli_and_survives_missing_tools(monkeypatch):
+    import subprocess
+    from cameradeck import server as srvmod
+
+    def fake(out):
+        return lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, out, "")
+    monkeypatch.setattr(subprocess, "run", fake("no:Other\nyes:My\\:Net\n"))
+    assert srvmod.wifi_name() == "My:Net"
+    monkeypatch.setattr(subprocess, "run", fake("no:Other\n"))
+    assert srvmod.wifi_name() == ""
+
+    def missing(cmd, **kw):
+        raise FileNotFoundError(cmd[0])
+    monkeypatch.setattr(subprocess, "run", missing)
+    assert srvmod.wifi_name() == ""

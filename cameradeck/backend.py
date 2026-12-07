@@ -54,6 +54,7 @@ class CameraInfo:
     serial: str = ""
     firmware: str = ""
     transport: str = ""
+    network: str = ""          # Wi-Fi the bridge machine is on (RemoteCamera only)
 
 
 class CameraBackend(abc.ABC):

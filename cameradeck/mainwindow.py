@@ -402,8 +402,8 @@ class MainWindow(QMainWindow):
     def _on_connected(self, info: CameraInfo) -> None:
         self.connecting = False
         self.info = info
-        self.model_label.setText(f"{info.model}  ·  {info.transport}")
-        self.console.append(f"connected: {info.model} {info.serial} fw {info.firmware} via {info.transport}", "info")
+        self.model_label.setText(f"{info.model}  ·  {info.transport}" + (f"  ·  Wi-Fi: {info.network}" if info.network else ""))
+        self.console.append(f"connected: {info.model} {info.serial} fw {info.firmware} via {info.transport}" + (f" (Pi on Wi-Fi \"{info.network}\")" if info.network else ""), "info")
         self.badge.set_state("Ready")
         self._save_prefs()
         self._refresh_ui()

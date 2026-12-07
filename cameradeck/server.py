@@ -6,7 +6,7 @@ Raspberry Pi 3A+. Camera Deck connects to it with the "Raspberry Pi bridge" sour
     python3 -m cameradeck.server --port 8080 --token-file /etc/cameradeck/token
 
 API (JSON unless noted; every request needs `Authorization: Bearer <token>` when a token is set)
-    GET  /api/info        {"api": 1, "model", "serial", "firmware", "transport"}   (connects to the camera if needed)
+    GET  /api/info        {"api": 1, "model", "serial", "firmware", "transport", "wifi"}   (connects to the camera if needed)
     GET  /api/settings    {key: {"value", "choices", "readonly"}}
     POST /api/settings    {"key", "value"}
     GET  /api/preview     one live view frame (image/jpeg)
@@ -27,6 +27,7 @@ import json
 import os
 import shutil
 import sys
+import subprocess
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +37,26 @@ from .backend import CameraBackend, CameraError, CameraLost
 
 API_VERSION = 1
 MAX_BODY = 64 * 1024
+
+
+def wifi_name() -> str:
+    """SSID of the Wi-Fi this machine is connected to ("" if wired, not on Wi-Fi, or it cannot be told)."""
+    from .wifisetup import split_t
+    for cmd in (["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi"], ["iwgetid", "-r"]):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if p.returncode != 0:
+            continue
+        if cmd[0] == "iwgetid":
+            return p.stdout.strip()
+        for line in p.stdout.splitlines():
+            parts = split_t(line)
+            if len(parts) >= 2 and parts[0] == "yes":
+                return parts[1]
+        return ""
+    return ""
 
 
 def log(msg: str) -> None:
@@ -174,7 +195,7 @@ class _Handler(BaseHTTPRequestHandler):
             br.call(lambda c: c.get_settings())
         except CameraLost:
             br.call(lambda c: c.get_settings())
-        self._json({"api": API_VERSION, **dataclasses.asdict(br.info)})
+        self._json({"api": API_VERSION, **dataclasses.asdict(br.info), "wifi": wifi_name()})
 
     def _get_api_settings(self, _):
         s = self.server.bridge.call(lambda c: c.get_settings())
