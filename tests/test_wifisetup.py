@@ -196,3 +196,22 @@ def test_failed_hotspot_start_does_not_loop():
     assert not m.ap_up and nm.calls.count("scan") == 1
     m.tick()
     assert nm.calls.count("scan") == 1               # waits a new grace period before trying again
+
+
+def test_previously_known_networks_are_never_deleted():
+    m, nm, clock = make()
+    nm.profiles = {"OldHome", "Office"}                       # networks saved earlier
+    nm.accept["Cafe"] = ""
+    base = _enter(m, clock)
+    _post(base + "/connect", ssid="Cafe", password="")
+    assert _wait(lambda: nm.is_online)
+    assert nm.profiles >= {"OldHome", "Office", "Cafe"}       # success: old ones kept, new one added
+    assert not any(c.startswith("forget") for c in nm.calls)
+
+    m2, nm2, clock2 = make()
+    nm2.profiles = {"OldHome", "Office"}
+    base2 = _enter(m2, clock2)
+    _post(base2 + "/connect", ssid="Home", password="wrong-password")
+    assert _wait(lambda: "forget Home" in nm2.calls)
+    assert nm2.profiles == {"OldHome", "Office"}              # failure: only the profile of THIS attempt is removed
+    m2.close()
