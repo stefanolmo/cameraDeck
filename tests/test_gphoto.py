@@ -343,3 +343,51 @@ def test_quality_names_untouched_for_other_bodies_or_a_library_that_knows_the_ca
     assert newer.get_settings()["quality"].choices[-1] == "NEF (RAW)"             # library already correct: leave alone
     newer.set_setting("quality", "JPEG Fine")
     assert newer.cam.cfg["imagequality"].value == "JPEG Fine"
+
+
+def _dual_cam(gp, quality, files):
+    from cameradeck.gphoto import Z50II_QUALITY_LIBRARY
+    asked = []
+
+    class Dual(FakeCamera):
+        def __init__(self):
+            super().__init__()
+            self.cfg["imagequality"] = Widget(quality, Z50II_QUALITY_LIBRARY)
+            self.fetched = asked
+        def capture(self, _k):
+            return types.SimpleNamespace(folder="/store_00010001/DCIM/100NCZ_2", name="DSC_0001.NEF")
+        def folder_list_files(self, folder): return [(n, "") for n in files]
+        def file_get(self, folder, name, _t):
+            asked.append(name)
+            return CamFile(b"\xff\xd8" + name.encode())
+    gp.Camera = Dual
+    cam = GPhotoCamera("", gp_module=gp)
+    cam.connect()
+    return cam, asked
+
+
+def test_raw_plus_jpeg_downloads_only_the_jpeg_and_leaves_the_raw_on_the_card(gp, tmp_path):
+    cam, asked = _dual_cam(gp, "Unknown value 000c", ["DSC_0001.NEF", "DSC_0001.JPG"])      # = RAW + JPEG Fine on a Z50II
+    path = cam.capture(str(tmp_path))
+    assert asked == ["DSC_0001.JPG"] and path.endswith("DSC_0001.JPG")
+    assert cam.cam.cfg["capturetarget"].value == "Memory card"          # both files are written to the card
+
+
+def test_raw_only_still_downloads_the_raw_without_using_the_card(gp, tmp_path):
+    cam, asked = _dual_cam(gp, "NEF+Fine", ["DSC_0001.NEF"])             # = RAW only
+    path = cam.capture(str(tmp_path))
+    assert asked == ["DSC_0001.NEF"] and path.endswith(".NEF")
+    assert cam.cam.cfg["capturetarget"].value == "Internal RAM"
+
+
+def test_raw_plus_jpeg_without_a_visible_jpeg_falls_back_to_the_reported_file(gp, tmp_path, monkeypatch):
+    import cameradeck.gphoto as gmod
+    monkeypatch.setattr(gmod, "JPEG_WAIT_S", 0.3)
+    cam, asked = _dual_cam(gp, "Unknown value 000c", ["DSC_0001.NEF"])
+    assert cam.capture(str(tmp_path)).endswith(".NEF") and asked == ["DSC_0001.NEF"]
+
+
+def test_capture_without_download_never_reads_the_card_listing(gp):
+    cam, asked = _dual_cam(gp, "Unknown value 000c", ["DSC_0001.NEF", "DSC_0001.JPG"])
+    assert cam.capture(None) is None and asked == []
+    assert cam.cam.cfg["capturetarget"].value == "Memory card"

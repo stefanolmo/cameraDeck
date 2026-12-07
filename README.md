@@ -148,3 +148,11 @@ convenient there).
 Notes: needs NetworkManager (Raspberry Pi OS Bookworm/Trixie). The Pi has one radio: it cannot scan while it is a hotspot, so the list of
 networks is taken just before the hotspot starts ("Scan again" restarts it). Networks that need a login page (hotels) are not supported.
 **Written and tested against a simulated `nmcli` only; not yet tried on a real Pi.**  Logs: `journalctl -u cameradeck-wifi-setup -f`.
+
+
+## RAW + JPEG
+
+With the camera set to RAW + JPEG and *Download pictures to this computer* on, both files are written to the **memory card** and only the **JPEG** is
+copied to the computer; the RAW stays on the card (the JPEG stays there too, nothing is ever deleted). With RAW only, the RAW is downloaded and,
+as before, **not** written to the card. Needs a card in the camera. If the JPEG cannot be found on the card within 8 s the file the camera
+reported (the RAW) is downloaded instead. Not yet tried on a real Z50II.

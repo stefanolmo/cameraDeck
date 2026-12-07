@@ -36,6 +36,7 @@ LOST_CODES = {-7, -34, -35, -52}
 # It is independent of the live view JPEG size. Override with CAMERADECK_AF_FRAME=WxH.
 AF_GRID = (6000, 4000)
 AF_SETTLE_S = 0.4
+JPEG_WAIT_S = 8.0          # RAW+JPEG: how long to wait for the second file to appear on the card
 
 
 # Image quality on the Z50II. libgphoto2 2.5.31 (Raspberry Pi OS) predates this body and labels its codes with the names of an
@@ -320,21 +321,50 @@ class GPhotoCamera(CameraBackend):
             self._extras = {n for n in ("changeafarea",) if self._widget(n) is not None}
         return self._extras
 
+    def _raw_plus_jpeg(self) -> bool:
+        """Is the camera set to record a RAW and a JPEG for every shot?"""
+        name = self._names.get("quality")
+        r = self._read(name) if name else None
+        if r is None:
+            return False
+        val, choices, _ = r
+        qmap = self._quality_map(choices)
+        val = (qmap or {}).get(val, val).upper()
+        return "+" in val and ("RAW" in val or "NEF" in val)
+
+    def _find_jpeg(self, folder: str, raw_name: str) -> str | None:
+        """Name of the JPEG saved next to `raw_name` on the card (it shows up a moment after the RAW), or None."""
+        stem = os.path.splitext(raw_name)[0].lower()
+        deadline = time.monotonic() + JPEG_WAIT_S
+        while True:
+            for entry in self._need().folder_list_files(folder):
+                n = str(entry[0] if isinstance(entry, (tuple, list)) else entry)
+                if os.path.splitext(n)[0].lower() == stem and n.lower().endswith((".jpg", ".jpeg")):
+                    return n
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.3)
+
     def capture(self, dest_dir: str | None) -> str | None:
         cam = self._need()
         gp = self.gp
         try:
-            self._try_set("capturetarget", "Memory card" if dest_dir is None else "Internal RAM")
+            # RAW+JPEG with download: both files must land on the CARD (the RAW stays there), the PC gets the JPEG.
+            dual = dest_dir is not None and self._raw_plus_jpeg()
+            self._try_set("capturetarget", "Internal RAM" if dest_dir is not None and not dual else "Memory card")
             was_live = self._live
             path = cam.capture(gp.GP_CAPTURE_IMAGE)
             if dest_dir is None:
                 return None
+            name = path.name
+            if dual and not name.lower().endswith((".jpg", ".jpeg")):
+                name = self._find_jpeg(path.folder, name) or name       # no JPEG found: fall back to what was reported
             os.makedirs(dest_dir, exist_ok=True)
-            target = os.path.join(dest_dir, path.name)
+            target = os.path.join(dest_dir, name)
             if os.path.exists(target):
-                base, ext = os.path.splitext(path.name)
+                base, ext = os.path.splitext(name)
                 target = os.path.join(dest_dir, f"{base}_{int(time.time())}{ext}")
-            cam.file_get(path.folder, path.name, gp.GP_FILE_TYPE_NORMAL).save(target)
+            cam.file_get(path.folder, name, gp.GP_FILE_TYPE_NORMAL).save(target)
             if was_live:
                 self._live = False
                 self.set_live_view(True)                           # some bodies drop the viewfinder after a shot
