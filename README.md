@@ -143,7 +143,7 @@ convenient there).
 2. Pick the Wi-Fi (or type a hidden one), enter its password, **Connect**.
 3. The hotspot switches off while the Pi tries the network. On success reconnect the phone and the PC to that network.
    On failure (wrong password, out of range) the hotspot comes back after about a minute and the page shows the error.
-4. If nobody connects to the hotspot for 5 minutes the Pi tries its known networks again (router back after a power cut), then reopens the hotspot.
+4. **The hotspot stays open for the whole working session**: it is only closed when you choose a network (page or the app's Wi-Fi window) or the Pi is restarted. (Start the service with `--retry N` if an unattended Pi should try its known networks again after N seconds without any connected device.) The camera web interface works on it too: `http://10.42.0.1:8080/`.
 
 Notes: needs NetworkManager (Raspberry Pi OS Bookworm/Trixie). The Pi has one radio: it cannot scan while it is a hotspot, so the list of
 networks is taken just before the hotspot starts ("Scan again" restarts it). Networks that need a login page (hotels) are not supported.

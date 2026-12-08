@@ -215,3 +215,25 @@ def test_previously_known_networks_are_never_deleted():
     assert _wait(lambda: "forget Home" in nm2.calls)
     assert nm2.profiles == {"OldHome", "Office"}              # failure: only the profile of THIS attempt is removed
     m2.close()
+
+
+def test_hotspot_stays_for_the_whole_session_by_default():
+    """The default: no automatic retry of the known networks, nothing closes the hotspot while somebody is working."""
+    clock = Clock()
+    nm = FakeNM()
+    m = ws.SetupManager(nm, "hotspotpw", grace=45, port=0, host="127.0.0.1", clock=clock, sleep=lambda s: None, join_delay=0.0)
+    assert m.retry == 0
+    base = _enter(m, clock)
+    calls = list(nm.calls)
+    for _ in range(20):
+        clock.t += 3600                                   # hours with nobody visiting the page and no device counted
+        nm.stations_n = 0
+        m.tick()
+    assert m.ap_up and m.server is not None and nm.calls == calls      # never stopped, never rescanned, no iw polling needed
+    nm.is_online = True                                   # even if something else comes online, the hotspot is not taken away
+    clock.t += 3600
+    m.tick()
+    assert m.ap_up and "stop_ap" not in nm.calls
+    code, _ = _post(base + "/connect", ssid="Home", password="secret-pw")          # choosing a network is the way out
+    assert code == 200
+    assert _wait(lambda: m.server is None) and not m.ap_up

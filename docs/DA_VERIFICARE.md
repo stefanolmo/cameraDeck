@@ -37,7 +37,8 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] Le reti vecchie restano salvate dopo un cambio (il codice non le cancella; verificare con `nmcli connection show`)
 - [ ] Dopo il cambio di rete il nome `cameraserver.local` si risolve dal PC (mDNS) o serve l'IP?
 - [ ] CPU del servizio `cameradeck-wifi-setup`: 21,9 s in 17 min con controllo ogni 3 s è troppo per un 3A+; portare il controllo a ~10 s da online
-- [ ] Blackout: con router spento al riavvio il Pi riprova le reti note ogni 5 minuti senza visitatori
+- [ ] Hotspot "per tutta la sessione": una volta aperto non si spegne da solo (nemmeno dopo ore senza dispositivi) finché non scegli una rete o riavvii il Pi. Verificare lasciando la web UI aperta oltre 10 minuti
+- [ ] Con il router spento al riavvio il Pi resta in hotspot e non ritenta le reti note (di proposito); per rientrare scegli la rete dalla pagina o riavvia con il router acceso
 - [ ] Il nome della Wi-Fi mostrato in alto nell'app corrisponde alla rete reale; si aggiorna solo alla connessione (non durante la sessione)
 - [ ] Istruzioni `nmcli` dell'hotspot permanente nel README (modalità precedente): mai provate
 

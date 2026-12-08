@@ -11,8 +11,10 @@ Behaviour
     hotspot "CameraDeck-Setup" (WPA2, password from the file) and serves the page on http://10.42.0.1/.
   * Join: the hotspot is stopped and the new network is tried. Success -> done, the page server stops. Failure (wrong password,
     out of range) -> the half-made profile is deleted, the hotspot comes back and the page shows the error.
-  * Nobody connected to the hotspot for `--retry` seconds -> the known networks are tried again (the power may have been out
-    and the router is back), then the hotspot returns if that fails.
+  * Once the hotspot is open it STAYS open for the whole working session: until a network is chosen on the page (or from the app's
+    Wi-Fi window) or the Pi is restarted. Nothing switches it off behind your back while you work.
+    Optional `--retry N` (seconds, default 0 = never): when nobody has been connected to the hotspot for N seconds the known
+    networks are tried again (for an unattended Pi after a power cut), then the hotspot returns if that fails.
 The page server only exists while the hotspot is up: it is never reachable from your normal network.
 """
 from __future__ import annotations
@@ -258,7 +260,7 @@ def render_wait(msg: str) -> str:
 
 # ------------------------------------------------------------------------------------------------------- the manager
 class SetupManager:
-    def __init__(self, nm: NM, ap_password: str, grace: float = 45.0, retry: float = 300.0, port: int = 80,
+    def __init__(self, nm: NM, ap_password: str, grace: float = 45.0, retry: float = 0.0, port: int = 80,
                  host: str = "0.0.0.0", clock=time.monotonic, sleep=time.sleep, join_delay: float = 1.5):
         if not 8 <= len(ap_password) <= 63:
             raise ValueError("the hotspot password must be 8-63 characters")
@@ -280,6 +282,8 @@ class SetupManager:
         now = self.clock()
         with self.lock:
             if self.ap_up:
+                if not self.retry:                         # sticky: stay a hotspot for the whole session
+                    return
                 if self.nm.online():                       # somebody else brought us online (e.g. Ethernet)
                     log("online again: closing the hotspot")
                     self._leave_setup()
@@ -430,7 +434,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="cameradeck-wifisetup", description="Wi-Fi setup hotspot for the bridge Pi")
     ap.add_argument("--password-file", required=True, help="file with the hotspot password (8-63 characters)")
     ap.add_argument("--grace", type=float, default=45.0, help="seconds offline before the hotspot starts")
-    ap.add_argument("--retry", type=float, default=300.0, help="seconds without any visitor before the known networks are retried")
+    ap.add_argument("--retry", type=float, default=0.0,
+                    help="0 (default) = once the hotspot is open it stays open until a network is chosen or the Pi restarts; "
+                         "N = after N seconds without any device connected, try the known networks again")
     ap.add_argument("--port", type=int, default=80)
     ap.add_argument("--ifname", default="", help="Wi-Fi interface (default: the first one NetworkManager reports)")
     args = ap.parse_args(argv)
