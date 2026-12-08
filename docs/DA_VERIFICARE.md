@@ -59,6 +59,21 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] Rischio noto: la password della rete nuova viaggia in HTTP semplice sulla rete locale (protetta solo dal token)
 - [ ] Rete nascosta (SSID non in elenco): digitata a mano non è prevista dalla finestra, solo dalla pagina `CameraDeck-Setup`: decidere se serve
 
+## Interfaccia web (nuova)
+- [ ] `http://<indirizzo-del-pi>:8080/` si apre da telefono, login con il token, live view fluido (fps mostrati in basso a sinistra)
+- [ ] Su iPhone (Safari): lo stream MJPEG e il tocco per l'AF funzionano; il pinch-zoom non scorre la pagina
+- [ ] Lo scatto dalla web lascia la foto **sulla scheda** (nessun download) e serve la scheda nella camera
+- [ ] Autofocus a tocco dalla web: il riquadro ambra e quello sul display della camera coincidono
+- [ ] Impostazioni (tempo, ISO, qualità...) con i nomi corretti della Z50II, anche dalla web
+- [ ] Timelapse sul Pi: continua con il telefono bloccato o la pagina chiusa; al ritorno la barra mostra l'avanzamento
+- [ ] Bracketing dalla web: il valore di compensazione originale viene ripristinato
+- [ ] Web aperta insieme all'app desktop: la camera risponde a entrambe, quanti fps restano a ciascuna
+- [ ] Su `CameraDeck-Setup` (hotspot): la pagina web si apre a `http://10.42.0.1:8080/`
+- [ ] Lo scatto durante lo stream non fa perdere la live view (il lettore dei fotogrammi la riattiva da solo)
+- [ ] Chiudendo la pagina la camera esce dalla live view (non resta accesa a consumare batteria)
+- [ ] Carico sul Pi 3A+ con 1 e con 2 browser aperti (CPU, `top`)
+- [ ] Peaking e istogramma nel browser: velocità su un telefono vero (calcolo in JavaScript a 640 px)
+
 ## Limiti noti (non risolvibili con questa libreria)
 - Wi-Fi diretto camera-PC (PTP/IP): la Z50II espone solo il trasferimento file, niente scatto né live view. La via wireless è il Pi.
 - `focusmode` (AF-S/AF-C) è in sola lettura via PTP: si imposta sulla camera.

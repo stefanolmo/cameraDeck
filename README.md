@@ -169,3 +169,21 @@ Switching drops the connection to the bridge: put the PC on the same network and
 range) it removes the half-made profile and returns to the previous network. If it ends up with no network at all, `CameraDeck-Setup` opens.
 The password you type travels over the bridge's plain HTTP (protected only by the token): use it on a network you trust.
 Needs NetworkManager on the Pi; `install-pi.sh` adds a sudoers rule limited to `nmcli` for the service user. **Not yet tried on a real Pi.**
+
+
+## Web interface (control from a phone or any browser)
+
+The bridge on the Raspberry Pi also serves a web page: open `http://<pi-address>:8080/` (for example `http://cameraserver.local:8080/`), enter the token once
+(it is remembered by that browser) and you get the live view, shutter, autofocus (tap the image to focus there), all exposure settings, grid,
+histogram and clipping, focus peaking, zoom/pan (wheel, pinch, drag), **timelapse** and **bracketing**.
+The same page works on your home network and on the Pi's `CameraDeck-Setup` hotspot (`http://10.42.0.1:8080/`), because the bridge listens on every interface.
+
+* **Pictures stay on the camera's memory card.** The web page never downloads anything; it needs a card in the camera. (The desktop app keeps its own
+  *Download pictures* choice.)
+* Timelapse and bracketing run **on the Pi**: closing the page or locking the phone does not stop them; the page shows the progress when you come back.
+  A shot that takes longer than the interval makes the next slots skip, never queue.
+* One camera reader serves every open browser (25 frames/s at most); a shutter or autofocus request is let in between two frames. The desktop app and the web
+  page can be used at the same time but they then share the camera's frames.
+* The page is a single self-contained file (no internet needed, nothing loaded from a CDN). Traffic is plain HTTP, protected only by the token: use it on networks you trust.
+* Try it without a camera: `cameradeck-server --sim --token test` and open `http://localhost:8080/`.
+* **Not yet tried with a real camera and a phone.** Verified with the simulator in desktop and phone-sized Chromium.

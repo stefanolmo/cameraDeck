@@ -23,7 +23,7 @@ cameradeck-server = "cameradeck.server:main"
 packages = ["cameradeck"]
 
 [tool.setuptools.package-data]
-cameradeck = ["cameradeck.svg"]
+cameradeck = ["cameradeck.svg", "web/*.html"]
 
 [tool.pytest.ini_options]
 pythonpath = [".", "tests"]

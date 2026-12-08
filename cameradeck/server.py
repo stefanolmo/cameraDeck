@@ -13,6 +13,11 @@ API (JSON unless noted; every request needs `Authorization: Bearer <token>` when
     POST /api/capture     {"download": bool}  -> the picture (application/octet-stream, X-Filename) or {"stored": true}
     POST /api/autofocus
     POST /api/liveview    {"on": bool}
+    GET  /                the web interface (a single self-contained page; the page itself needs no token, its API calls do)
+    GET  /api/stream      live view as multipart/x-mixed-replace MJPEG (one camera reader shared by all viewers)
+    GET  /api/status      {"viewers", "live", "error", "job": {...}}
+    POST /api/job         {"type": "timelapse", "interval", "count"} | {"type": "bracket", "offsets": [..]} | {"type": "stop"}
+                          runs on the bridge; the pictures stay on the camera's memory card (nothing is downloaded)
     POST /api/focus       {"x", "y"}  touch autofocus, fractions 0..1 of the live view image
     GET  /api/wifi        ?rescan=1 for a fresh radio scan -> {"current", "networks": [{"ssid", "signal" 0-100, "security",
                           "known", "active", "visible"}]}   (needs NetworkManager)
@@ -39,7 +44,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 from urllib.parse import urlsplit
 
-from .backend import CameraBackend, CameraError, CameraLost
+from .backend import CameraBackend, CameraError, CameraLost, pretty_value
+from .jobs import JobRunner
 from .wifisetup import NM, switch_network
 
 API_VERSION = 1
@@ -71,14 +77,31 @@ def log(msg: str) -> None:
     sys.stderr.flush()
 
 
+FRAME_MIN_S = 0.04              # live view stream cap: 25 frames/s
+
+
 class Bridge:
-    """Owns the camera connection; every operation goes through `call` so access is serialised and self-healing."""
+    """Owns the camera connection; every operation goes through `call` so access is serialised and self-healing.
+
+    It also owns the single live view reader for the web interface: any number of browsers get the latest frame, the camera
+    is read once per frame, and a command (shutter, autofocus, a setting) is let in between two frames."""
 
     def __init__(self, factory: Callable[[], CameraBackend]):
         self.factory = factory
         self.lock = threading.RLock()
         self.cam: CameraBackend | None = None
         self.info = None
+        self._wl = threading.Lock()
+        self._waiting = 0                          # commands queued for the camera lock: the frame reader steps aside for them
+        self._cond = threading.Condition()
+        self._frame: bytes | None = None
+        self._seq = 0
+        self._viewers = 0
+        self._producer: threading.Thread | None = None
+        self._reset_live = False
+        self.stream_error = ""
+        self.live_api = False                      # live view explicitly switched on through /api/liveview (desktop app)
+        self.jobs = JobRunner(self.call)
 
     def _ensure(self) -> CameraBackend:
         if self.cam is None:
@@ -100,8 +123,17 @@ class Bridge:
             except Exception:
                 pass
 
-    def call(self, fn: Callable[[CameraBackend], object]):
-        with self.lock:
+    def call(self, fn: Callable[[CameraBackend], object], _producer: bool = False):
+        if not _producer:
+            with self._wl:
+                self._waiting += 1
+        try:
+            self.lock.acquire()
+        finally:
+            if not _producer:
+                with self._wl:
+                    self._waiting -= 1
+        try:
             cam = self._ensure()
             try:
                 return fn(cam)
@@ -116,8 +148,79 @@ class Bridge:
                     log(f"camera not answering after an error ({probe}): dropping the connection")
                     self._drop()
                 raise err
+        finally:
+            self.lock.release()
+
+    # ---- live view shared by the browsers
+    def viewer_add(self) -> None:
+        with self._cond:
+            self._viewers += 1
+            if self._producer is None or not self._producer.is_alive():
+                self._producer = threading.Thread(target=self._produce, name="liveview", daemon=True)
+                self._producer.start()
+
+    def viewer_remove(self) -> None:
+        with self._cond:
+            self._viewers -= 1
+
+    def viewers(self) -> int:
+        return self._viewers
+
+    def wait_frame(self, seq: int, timeout: float = 5.0) -> tuple[bytes | None, int]:
+        with self._cond:
+            self._cond.wait_for(lambda: self._seq != seq, timeout)
+            return (self._frame, self._seq) if self._seq != seq else (None, seq)
+
+    def _produce(self) -> None:
+        errors = 0
+
+        def grab(c):
+            if self._reset_live:                      # after a shot or a reconnect the camera may have left live view
+                c.set_live_view(False)
+                self._reset_live = False
+            c.set_live_view(True)
+            return c.preview()
+
+        while True:
+            with self._cond:
+                if self._viewers <= 0:
+                    self._producer = None            # under the lock: a viewer arriving now starts a fresh reader
+                    break
+            if self._waiting:
+                time.sleep(0.01)
+                continue
+            t0 = time.monotonic()
+            try:
+                frame = self.call(grab, _producer=True)
+                errors = 0
+                self.stream_error = ""
+                with self._cond:
+                    self._frame, self._seq = frame, self._seq + 1
+                    self._cond.notify_all()
+            except CameraError as e:
+                errors += 1
+                self._reset_live = True
+                self.stream_error = str(e)
+                time.sleep(min(2.0, 0.3 * errors))
+                continue
+            except Exception as e:
+                log(f"live view reader: {type(e).__name__}: {e}")
+                time.sleep(1.0)
+                continue
+            dt = time.monotonic() - t0
+            if dt < FRAME_MIN_S:
+                time.sleep(FRAME_MIN_S - dt)
+        with self._cond:
+            idle = self._viewers <= 0
+        if idle and not self.live_api:                # the last browser left: do not leave the camera in live view
+            try:
+                self.call(lambda c: c.set_live_view(False), _producer=True)
+            except CameraError:
+                pass
+        self.stream_error = ""
 
     def close(self) -> None:
+        self.jobs.stop()
         with self.lock:
             self._drop()
 
@@ -163,9 +266,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
         try:
             body = self._body() if method == "POST" else {}      # always consume the body: keeps the connection in sync
-            if not self._authorised():
+            name = self.path.split("?")[0].strip("/").replace("/", "_")
+            if not (method == "GET" and name in ("", "ui")) and not self._authorised():      # only the web page itself is public
                 return self._json({"error": "invalid or missing token"}, 401)
-            route = getattr(self, "_" + method.lower() + "_" + self.path.split("?")[0].strip("/").replace("/", "_"), None)
+            route = getattr(self, "_" + method.lower() + "_" + name, None)
             if route is None:
                 return self._json({"error": "not found"}, 404)
             route(body)
@@ -204,9 +308,60 @@ class _Handler(BaseHTTPRequestHandler):
             br.call(lambda c: c.get_settings())
         self._json({"api": API_VERSION, **dataclasses.asdict(br.info), "wifi": wifi_name()})
 
+    def _get_(self, _):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "index.html")
+        try:
+            with open(path, "rb") as f:
+                page = f.read()
+        except OSError:
+            return self._json({"error": "web interface not installed"}, 404)
+        self._send(200, page, "text/html; charset=utf-8", {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    _get_ui = _get_
+
     def _get_api_settings(self, _):
         s = self.server.bridge.call(lambda c: c.get_settings())
-        self._json({k: {"value": v.value, "choices": v.choices, "readonly": v.readonly} for k, v in s.items()})
+        # "labels": human-readable form of the raw values the camera uses (1/800 for 0.0012s...); only where it differs
+        self._json({k: {"value": v.value, "choices": v.choices, "readonly": v.readonly,
+                        "labels": {c: pretty_value(k, c) for c in [v.value, *v.choices] if pretty_value(k, c) != c}}
+                    for k, v in s.items()})
+
+    def _get_api_status(self, _):
+        br = self.server.bridge
+        self._json({"viewers": br.viewers(), "live": br.live_api or br.viewers() > 0, "error": br.stream_error,
+                    "job": br.jobs.status()})
+
+    def _post_api_job(self, body):
+        jobs = self.server.bridge.jobs
+        if body.get("type") == "stop":
+            jobs.stop()
+        else:
+            jobs.start(body)
+        self._json({"ok": True, "job": jobs.status()})
+
+    def _get_api_stream(self, _):
+        br = self.server.bridge
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        br.viewer_add()
+        seq = 0
+        try:
+            while not getattr(self.server, "stopping", False):
+                frame, seq = br.wait_frame(seq, 5.0)
+                if frame is None:
+                    continue
+                self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(frame))
+                self.wfile.write(frame)
+                self.wfile.write(b"\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass                                              # the browser went away
+        finally:
+            br.viewer_remove()
 
     def _post_api_settings(self, body):
         key, value = str(body["key"]), str(body["value"])
@@ -217,7 +372,7 @@ class _Handler(BaseHTTPRequestHandler):
         data = self.server.bridge.call(lambda c: c.preview())
         self._send(200, data, "image/jpeg")
 
-    def _post_api_capture(self, body):
+    def _post_api_capture(self, body):               # {"download": false} keeps the picture on the camera (what the web page sends)
         if not body.get("download", True):
             self.server.bridge.call(lambda c: c.capture(None))
             return self._json({"stored": True})
@@ -282,6 +437,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _post_api_liveview(self, body):
         on = bool(body["on"])
+        self.server.bridge.live_api = on
         self.server.bridge.call(lambda c: c.set_live_view(on))
         self._json({"ok": True})
 
@@ -296,6 +452,7 @@ class BridgeServer(ThreadingHTTPServer):
         self.nm = nm or NM()
         self.wifi_lock = threading.Lock()
         self.wifi_delay = 1.0
+        self.stopping = False
 
 
 def main(argv=None) -> int:
@@ -336,6 +493,7 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        srv.stopping = True
         srv.server_close()
         bridge.close()
     return 0

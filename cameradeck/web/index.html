@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1217">
+<title>Camera Deck</title>
+<style>
+:root{--bg:#0e1217;--panel:#141a21;--card:#1a222c;--hi:#222c38;--border:#2a3544;--text:#d9e1ea;--muted:#7f8d9f;
+--accent:#2dd4bf;--accent-dim:#14766b;--ok:#34d399;--warn:#fbbf24;--danger:#f87171;--run:#4aa8ff}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:15px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+body{display:flex;flex-direction:column;min-height:100%}
+header{display:flex;align-items:center;gap:10px;padding:8px 12px;padding-top:max(8px,env(safe-area-inset-top));background:var(--panel);border-bottom:1px solid var(--border)}
+header h1{font-size:16px;margin:0;font-weight:600}header h1 b{color:var(--accent)}
+.grow{flex:1}.muted{color:var(--muted)}.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.badge{padding:2px 10px;border-radius:99px;font-size:12px;background:var(--card);border:1px solid var(--border)}
+.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.err{color:var(--danger);border-color:var(--danger)}.badge.live{color:var(--run);border-color:var(--run)}
+.layout{flex:none;display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:min-content;gap:10px;padding:10px;padding-bottom:max(10px,env(safe-area-inset-bottom))}
+@media(min-width:900px){.layout{grid-template-columns:minmax(0,1fr) 380px;grid-auto-rows:auto;height:calc(100vh - 49px);min-height:0}.side{overflow:auto;min-height:0}}
+.stage{position:relative;background:#000;border:1px solid var(--border);border-radius:10px;overflow:hidden;touch-action:none;aspect-ratio:3/2;width:100%}
+@media(min-width:900px){.stage{aspect-ratio:auto;height:100%;min-height:0}}
+@media(max-width:899px){.stage{position:sticky;top:0;z-index:3;box-shadow:0 6px 14px #000a}}
+canvas{position:absolute;inset:0;display:block;width:100%;height:100%}
+.stage .hud{position:absolute;left:8px;bottom:6px;font-size:12px;color:#cfd8e3;text-shadow:0 1px 2px #000;pointer-events:none}
+.stage .hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;color:var(--muted);padding:20px;pointer-events:none;white-space:pre-line}
+.side{display:flex;flex-direction:column;gap:10px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px}
+.card h2{margin:0 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.row{display:flex;align-items:center;gap:8px;margin:6px 0}.row>label{width:92px;color:var(--muted);flex:none}.row>*:last-child{flex:1}
+button,select,input{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 10px;min-height:40px}
+select:disabled{opacity:.65}
+button{cursor:pointer}button:hover{background:var(--hi)}button:disabled{opacity:.45;cursor:default}
+button.primary{background:var(--accent);color:#04211d;border-color:var(--accent);font-weight:700}button.primary:hover{filter:brightness(1.08)}
+button.big{min-height:56px;font-size:17px}
+.btns{display:flex;gap:8px}.btns>*{flex:1}
+.chk{display:flex;align-items:center;gap:8px;margin:6px 0;min-height:32px}.chk input{min-height:0;width:18px;height:18px;accent-color:var(--accent)}
+.note{font-size:12px;color:var(--muted);margin-top:6px}
+.bar{height:6px;background:var(--panel);border-radius:3px;overflow:hidden;margin-top:6px}.bar>i{display:block;height:100%;background:var(--accent);width:0}
+#toasts{position:fixed;left:50%;transform:translateX(-50%);bottom:max(14px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:6px;z-index:5;pointer-events:none;width:min(92vw,420px)}
+.toast{background:var(--hi);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:13px;box-shadow:0 4px 18px #0008}.toast.err{border-color:var(--danger);color:#fecaca}.toast.ok{border-color:var(--ok)}
+#login{position:fixed;inset:0;background:var(--bg);display:none;align-items:center;justify-content:center;z-index:10;padding:20px}
+#login form{width:min(92vw,360px);display:flex;flex-direction:column;gap:12px}
+#login h1{margin:0 0 4px;font-size:22px}#login h1 b{color:var(--accent)}
+.err-text{color:var(--danger);min-height:1.2em;font-size:13px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Camera <b>Deck</b></h1>
+  <span id="state" class="badge">…</span>
+  <span class="grow"></span>
+  <span id="model" class="muted mono"></span>
+  <span id="battery" class="muted mono"></span>
+</header>
+
+<div class="layout">
+  <div class="stage" id="stage">
+    <canvas id="cv"></canvas>
+    <div class="hint" id="hint">Live view off</div>
+    <div class="hud mono" id="hud"></div>
+  </div>
+
+  <div class="side">
+    <div class="card">
+      <h2>Capture</h2>
+      <div class="btns">
+        <button id="shoot" class="primary big">Shoot</button>
+        <button id="af" class="big">Autofocus</button>
+      </div>
+      <div class="note">Pictures stay on the camera's memory card; nothing is downloaded to this device.</div>
+    </div>
+
+    <div class="card">
+      <h2>Exposure</h2>
+      <div id="rows"></div>
+    </div>
+
+    <div class="card">
+      <h2>Live view</h2>
+      <div class="btns"><button id="live">Stop live view</button><button id="fit">Reset zoom</button></div>
+      <div class="row"><label for="grid">Grid</label>
+        <select id="grid"><option>Off</option><option selected>Thirds</option><option>Center cross</option><option>Thirds + diagonals</option></select></div>
+      <label class="chk"><input type="checkbox" id="click" checked> Tap the image to focus there</label>
+      <label class="chk"><input type="checkbox" id="hist" checked> Histogram and clipping</label>
+      <label class="chk"><input type="checkbox" id="peak"> Focus peaking</label>
+      <div class="note">Wheel / pinch = zoom, drag = pan, double-tap = reset.</div>
+    </div>
+
+    <div class="card">
+      <h2>Timelapse</h2>
+      <div class="row"><label for="tl-int">Interval (s)</label><input id="tl-int" type="number" min="0.5" max="3600" step="0.5" value="5" inputmode="decimal"></div>
+      <div class="row"><label for="tl-n">Shots</label><input id="tl-n" type="number" min="1" max="9999" step="1" value="100" inputmode="numeric"></div>
+      <div class="btns"><button id="tl-go" class="primary">Start timelapse</button><button id="tl-stop">Stop</button></div>
+      <div class="bar"><i id="job-bar"></i></div>
+      <div class="note" id="job-text">Runs on the Pi: closing this page does not stop it.</div>
+    </div>
+
+    <div class="card">
+      <h2>Bracketing</h2>
+      <div class="row"><label for="br-set">Series (EV)</label>
+        <select id="br-set"><option value="-1,0,1">−1, 0, +1</option><option value="-2,0,2">−2, 0, +2</option>
+        <option value="-2,-1,0,1,2" selected>−2, −1, 0, +1, +2</option><option value="-3,-2,-1,0,1,2,3">−3 … +3</option></select></div>
+      <button id="br-go" class="primary" style="width:100%">Shoot bracket</button>
+      <div class="note">Needs exposure compensation (mode P, A or S). The original value is restored afterwards.</div>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+
+<div id="login">
+  <form id="login-form">
+    <h1>Camera <b>Deck</b></h1>
+    <div class="muted">Enter the bridge token (the one shown by <span class="mono">install-pi.sh</span>, also in <span class="mono">/etc/cameradeck/token</span>).</div>
+    <input id="token" type="password" autocomplete="current-password" placeholder="token" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="err-text" id="login-err"></div>
+    <button class="primary big" type="submit">Connect</button>
+  </form>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const ROWS = [["shutter","Shutter"],["aperture","Aperture"],["iso","ISO"],["expcomp","Exp. comp."],["wb","White balance"],
+              ["quality","Quality"],["focusmode","Focus mode"],["program","Mode"]];
+let token = ""; try { token = localStorage.getItem("cd_token") || ""; } catch (e) {}
+let settings = {}, streamAbort = null, wantLive = true, bitmap = null, frames = 0, fps = 0, lastFpsT = performance.now();
+const view = {zoom: 1, cx: 0.5, cy: 0.5};
+let focusMark = null;                                         // {x, y, until}
+let histData = null, peakCanvas = null, frameStamp = 0, peakStamp = 0, histStamp = 0, busy = false;
+
+// ------------------------------------------------------------------------------------------------ helpers
+function toast(msg, kind = "") {
+  const t = document.createElement("div"); t.className = "toast " + kind; t.textContent = msg; $("toasts").appendChild(t);
+  setTimeout(() => t.remove(), kind === "err" ? 6000 : 2600);
+}
+class AuthError extends Error {}
+async function api(path, body) {
+  const opt = {headers: {}}; if (token) opt.headers.Authorization = "Bearer " + token;
+  if (body !== undefined) { opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  let r; try { r = await fetch(path, opt); } catch (e) { throw new Error("cannot reach the Pi"); }
+  if (r.status === 401) throw new AuthError("token refused");
+  let data = {}; try { data = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(data.error || "error " + r.status);
+  return data;
+}
+function setState(text, cls) { const s = $("state"); s.textContent = text; s.className = "badge " + (cls || ""); }
+function showLogin(msg) { $("login").style.display = "flex"; $("login-err").textContent = msg || ""; stopStream(); $("token").focus(); }
+
+// ------------------------------------------------------------------------------------------------ settings
+function buildRows() {
+  const host = $("rows"); host.innerHTML = "";
+  for (const [key, label] of ROWS) {
+    const row = document.createElement("div"); row.className = "row"; row.dataset.key = key; row.style.display = "none";
+    const l = document.createElement("label"); l.textContent = label; l.htmlFor = "s-" + key;
+    const sel = document.createElement("select"); sel.id = "s-" + key;
+    sel.addEventListener("change", async () => {
+      try { await api("/api/settings", {key, value: sel.value}); } catch (e) { toast(e.message, "err"); }
+      pollSettings();
+    });
+    row.append(l, sel); host.appendChild(row);
+  }
+}
+function applySettings(s) {
+  settings = s;
+  for (const [key] of ROWS) {
+    const row = document.querySelector(`.row[data-key="${key}"]`), sel = $("s-" + key), st = s[key];
+    if (!st) { row.style.display = "none"; continue; }
+    row.style.display = "";
+    if (document.activeElement === sel) continue;                       // never fight the user's open dropdown
+    const labels = st.labels || {}; const choices = st.choices.length ? st.choices : [st.value];
+    sel.innerHTML = "";
+    for (const c of (choices.includes(st.value) ? choices : [st.value, ...choices])) {
+      const o = document.createElement("option"); o.value = c; o.textContent = labels[c] || c; sel.appendChild(o);
+    }
+    sel.value = st.value; sel.disabled = st.readonly || !st.choices.length;
+  }
+  $("battery").textContent = s.battery ? "🔋 " + (s.battery.labels?.[s.battery.value] || s.battery.value) : "";
+}
+async function pollSettings() {
+  try { applySettings(await api("/api/settings")); setConnected(true); }
+  catch (e) { if (e instanceof AuthError) return showLogin("Token refused"); setConnected(false, e.message); }
+}
+let connected = null;
+function setConnected(ok, msg) {
+  if (ok === connected && ok) return; connected = ok;
+  if (ok) { setState(wantLive ? "Live" : "Ready", wantLive ? "live" : "ok"); }
+  else { setState("No camera", "err"); $("hint").textContent = (msg || "Camera not available") + "\nConnect the camera with the USB cable and switch it on."; $("hint").style.display = "flex"; }
+}
+async function pollStatus() {
+  try {
+    const st = await api("/api/status"), j = st.job || {};
+    const bar = $("job-bar"), txt = $("job-text");
+    const labels = {timelapse: "Timelapse", bracket: "Bracketing"};
+    if (j.state === "running") {
+      bar.style.width = (j.total ? 100 * j.done / j.total : 0) + "%";
+      txt.textContent = `${labels[j.type]}: ${j.done} / ${j.total}` + (j.skipped ? `, ${j.skipped} skipped (interval too short)` : "");
+    } else if (j.state && j.state !== "idle") {
+      bar.style.width = (j.state === "done" ? 100 : (j.total ? 100 * j.done / j.total : 0)) + "%";
+      txt.textContent = `${labels[j.type]} ${j.state}: ${j.done} / ${j.total} shots` + (j.message ? ` — ${j.message}` : "");
+    }
+    $("tl-go").disabled = $("br-go").disabled = j.state === "running";
+    if (st.error && wantLive) $("hint").textContent = st.error;
+  } catch (e) { if (e instanceof AuthError) showLogin("Token refused"); }
+}
+
+// ------------------------------------------------------------------------------------------------ live view stream
+function concat(a, b) { const c = new Uint8Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; }
+function find(buf, pat, from = 0) {
+  outer: for (let i = from; i <= buf.length - pat.length; i++) { for (let k = 0; k < pat.length; k++) if (buf[i + k] !== pat[k]) continue outer; return i; }
+  return -1;
+}
+const CRLF2 = [13, 10, 13, 10];
+async function startStream() {
+  if (streamAbort) return;
+  const ctl = new AbortController(); streamAbort = ctl; wantLive = true;
+  $("live").textContent = "Stop live view";
+  try {
+    const r = await fetch("/api/stream", {headers: token ? {Authorization: "Bearer " + token} : {}, signal: ctl.signal});
+    if (r.status === 401) { streamAbort = null; return showLogin("Token refused"); }
+    if (!r.ok) throw new Error("stream error " + r.status);
+    const reader = r.body.getReader(); let buf = new Uint8Array(0);
+    for (;;) {
+      const {value, done} = await reader.read(); if (done) break;
+      buf = concat(buf, value);
+      for (;;) {
+        const h = find(buf, CRLF2); if (h < 0) break;
+        const head = new TextDecoder().decode(buf.subarray(0, h)); const m = /content-length:\s*(\d+)/i.exec(head);
+        if (!m) { buf = buf.subarray(h + 4); continue; }
+        const n = +m[1], start = h + 4; if (buf.length < start + n) break;
+        const blob = new Blob([buf.subarray(start, start + n)], {type: "image/jpeg"});
+        buf = buf.subarray(start + n);
+        createImageBitmap(blob).then(b => { if (bitmap) bitmap.close?.(); bitmap = b; frames++; frameStamp++; $("hint").style.display = "none"; }).catch(() => {});
+      }
+    }
+  } catch (e) { if (e.name === "AbortError") return; }
+  if (streamAbort === ctl) streamAbort = null;
+  if (wantLive) setTimeout(startStream, 1000);                      // camera switched off, Pi restarting...: keep trying
+}
+function stopStream() {
+  wantLive = false; if (streamAbort) { streamAbort.abort(); streamAbort = null; }
+  $("live").textContent = "Start live view"; bitmap = null; $("hint").textContent = "Live view off"; $("hint").style.display = "flex";
+  setState(connected ? "Ready" : "No camera", connected ? "ok" : "err");
+}
+
+// ------------------------------------------------------------------------------------------------ drawing
+const cv = $("cv"), ctx = cv.getContext("2d");
+function layout() {
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  return {w: cv.width, h: cv.height, dpr};
+}
+function geom(W, H) {                                              // image rectangle on the canvas, with zoom and pan
+  const iw = bitmap.width, ih = bitmap.height, fit = Math.min(W / iw, H / ih), s = fit * view.zoom;
+  const dw = iw * s, dh = ih * s;
+  return {s, x: W / 2 - view.cx * dw, y: H / 2 - view.cy * dh, dw, dh};
+}
+function clampView() {
+  view.zoom = Math.min(8, Math.max(1, view.zoom));
+  const half = 0.5 / view.zoom; view.cx = Math.min(1 - half, Math.max(half, view.cx)); view.cy = Math.min(1 - half, Math.max(half, view.cy));
+  if (view.zoom === 1) { view.cx = view.cy = 0.5; }
+}
+function drawGrid(g) {
+  const mode = $("grid").selectedIndex; if (!mode) return;
+  ctx.save(); ctx.strokeStyle = "rgba(255,255,255,.45)"; ctx.lineWidth = Math.max(1, g.dpr || 1); ctx.beginPath();
+  const L = (x1, y1, x2, y2) => { ctx.moveTo(g.x + x1 * g.dw, g.y + y1 * g.dh); ctx.lineTo(g.x + x2 * g.dw, g.y + y2 * g.dh); };
+  if (mode === 1 || mode === 3) { L(1/3,0,1/3,1); L(2/3,0,2/3,1); L(0,1/3,1,1/3); L(0,2/3,1,2/3); }
+  if (mode === 2) { L(.5,0,.5,1); L(0,.5,1,.5); }
+  if (mode === 3) { L(0,0,1,1); L(1,0,0,1); }
+  ctx.stroke(); ctx.restore();
+}
+// Focus peaking: pixels on an edge that is contrasty AND steep (same rule as the desktop app): a defocused edge has a big
+// gradient too, so strength alone cannot tell sharp from blurred; the share of the local contrast crossed in one pixel can.
+function peakMask(d, w, h, sharp, minC) {
+  const n = w * h, g = new Float32Array(n), step = new Float32Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4) g[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (x > 0) { const e = Math.abs(g[i] - g[i - 1]); if (e > step[i]) step[i] = e; if (e > step[i - 1]) step[i - 1] = e; }
+    if (y > 0) { const e = Math.abs(g[i] - g[i - w]); if (e > step[i]) step[i] = e; if (e > step[i - w]) step[i - w] = e; }
+  }
+  const R = 3, mx = new Float32Array(n), mn = new Float32Array(n);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let hi = -1, lo = 1e9; for (let k = -R; k <= R; k++) { const xx = Math.min(w - 1, Math.max(0, x + k)), v = g[y * w + xx]; if (v > hi) hi = v; if (v < lo) lo = v; }
+    mx[y * w + x] = hi; mn[y * w + x] = lo;
+  }
+  const out = new Uint8ClampedArray(n * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let hi = -1, lo = 1e9; for (let k = -R; k <= R; k++) { const yy = Math.min(h - 1, Math.max(0, y + k)), j = yy * w + x; if (mx[j] > hi) hi = mx[j]; if (mn[j] < lo) lo = mn[j]; }
+    const c = hi - lo, i = y * w + x;
+    if (c >= minC && step[i] >= sharp * c) { const p = i * 4; out[p] = 248; out[p + 1] = 113; out[p + 2] = 113; out[p + 3] = 230; }
+  }
+  return new ImageData(out, w, h);
+}
+const scratch = document.createElement("canvas"), sctx = scratch.getContext("2d", {willReadFrequently: true});
+function analyse() {
+  const wantPeak = $("peak").checked, wantHist = $("hist").checked;
+  if (wantPeak && peakStamp !== frameStamp) {
+    const w = Math.min(640, bitmap.width), h = Math.round(bitmap.height * w / bitmap.width);
+    scratch.width = w; scratch.height = h; sctx.drawImage(bitmap, 0, 0, w, h);
+    const m = peakMask(sctx.getImageData(0, 0, w, h).data, w, h, 0.5, 22);
+    peakCanvas = peakCanvas || document.createElement("canvas"); peakCanvas.width = w; peakCanvas.height = h; peakCanvas.getContext("2d").putImageData(m, 0, 0);
+    peakStamp = frameStamp;
+  }
+  if (wantHist && histStamp + 2 <= frameStamp) {
+    scratch.width = 160; scratch.height = Math.max(1, Math.round(bitmap.height * 160 / bitmap.width)); sctx.drawImage(bitmap, 0, 0, scratch.width, scratch.height);
+    const d = sctx.getImageData(0, 0, scratch.width, scratch.height).data, bins = new Array(64).fill(0); let hi = 0, lo = 0, n = d.length / 4;
+    for (let p = 0; p < d.length; p += 4) { const y = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2]; bins[Math.min(63, y >> 2)]++; if (y >= 250) hi++; if (y <= 5) lo++; }
+    histData = {bins, max: Math.max(...bins), hi: 100 * hi / n, lo: 100 * lo / n}; histStamp = frameStamp;
+  }
+}
+function drawHist(W, H, dpr) {
+  if (!$("hist").checked || !histData) return;
+  const bw = 150 * dpr, bh = 56 * dpr, x0 = W - bw - 8 * dpr, y0 = 8 * dpr;
+  ctx.save(); ctx.fillStyle = "rgba(10,14,19,.72)"; ctx.fillRect(x0 - 4 * dpr, y0 - 4 * dpr, bw + 8 * dpr, bh + 22 * dpr);
+  ctx.fillStyle = "rgba(217,225,234,.85)";
+  histData.bins.forEach((v, i) => { const h = bh * v / (histData.max || 1); ctx.fillRect(x0 + i * bw / 64, y0 + bh - h, Math.max(1, bw / 64 - 1), h); });
+  ctx.font = `${11 * dpr}px ui-monospace,monospace`; ctx.textBaseline = "top";
+  ctx.fillStyle = histData.hi > 1 ? "#f87171" : "#9fb0c2"; ctx.fillText(`white ${histData.hi.toFixed(1)}%`, x0, y0 + bh + 3 * dpr);
+  ctx.fillStyle = histData.lo > 1 ? "#60a5fa" : "#9fb0c2"; ctx.textAlign = "right"; ctx.fillText(`black ${histData.lo.toFixed(1)}%`, x0 + bw, y0 + bh + 3 * dpr);
+  ctx.restore();
+}
+function frame() {
+  const {w: W, h: H, dpr} = layout();
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  if (bitmap) {
+    clampView(); const g = geom(W, H); g.dpr = dpr;
+    ctx.imageSmoothingQuality = "high"; ctx.drawImage(bitmap, g.x, g.y, g.dw, g.dh);
+    analyse();
+    if ($("peak").checked && peakCanvas) ctx.drawImage(peakCanvas, g.x, g.y, g.dw, g.dh);
+    drawGrid(g);
+    if (focusMark && performance.now() < focusMark.until) {
+      const px = g.x + focusMark.x * g.dw, py = g.y + focusMark.y * g.dh, r = 24 * dpr, a = (focusMark.until - performance.now()) / 1500;
+      ctx.save(); ctx.strokeStyle = `rgba(251,191,36,${Math.min(1, a + .2)})`; ctx.lineWidth = 2.5 * dpr; ctx.strokeRect(px - r, py - r, 2 * r, 2 * r);
+      ctx.restore();
+    }
+    drawHist(W, H, dpr);
+  }
+  const now = performance.now();
+  if (now - lastFpsT >= 1000) { fps = frames * 1000 / (now - lastFpsT); frames = 0; lastFpsT = now; }
+  $("hud").textContent = bitmap ? `${bitmap.width}×${bitmap.height}  ${fps.toFixed(0)} fps` + (view.zoom > 1 ? `  ×${view.zoom.toFixed(1)}` : "") : "";
+  requestAnimationFrame(frame);
+}
+
+// ------------------------------------------------------------------------------------------------ pointer: zoom, pan, tap to focus
+const ptrs = new Map(); let tap = null, pinch0 = null;
+function toImage(ev) {
+  if (!bitmap) return null; const r = cv.getBoundingClientRect(), dpr = cv.width / r.width, g = geom(cv.width, cv.height);
+  const x = ((ev.clientX - r.left) * dpr - g.x) / g.dw, y = ((ev.clientY - r.top) * dpr - g.y) / g.dh;
+  return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? {x, y} : null;
+}
+cv.addEventListener("pointerdown", ev => {
+  cv.setPointerCapture(ev.pointerId); ptrs.set(ev.pointerId, {x: ev.clientX, y: ev.clientY});
+  tap = ptrs.size === 1 ? {x: ev.clientX, y: ev.clientY, t: performance.now(), moved: false} : null;
+  if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = {d: Math.hypot(a.x - b.x, a.y - b.y), zoom: view.zoom}; }
+});
+cv.addEventListener("pointermove", ev => {
+  const p = ptrs.get(ev.pointerId); if (!p || !bitmap) return;
+  const dx = ev.clientX - p.x, dy = ev.clientY - p.y; p.x = ev.clientX; p.y = ev.clientY;
+  if (tap && Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) > 8) tap.moved = true;
+  if (ptrs.size === 2 && pinch0) { const [a, b] = [...ptrs.values()]; view.zoom = pinch0.zoom * Math.hypot(a.x - b.x, a.y - b.y) / pinch0.d; clampView(); return; }
+  if (view.zoom > 1 && ptrs.size === 1) {
+    const g = geom(cv.width, cv.height), dpr = cv.width / cv.clientWidth;
+    view.cx -= dx * dpr / g.dw; view.cy -= dy * dpr / g.dh; clampView();
+  }
+});
+async function pointerEnd(ev) {
+  const was = ptrs.has(ev.pointerId); ptrs.delete(ev.pointerId); if (ptrs.size < 2) pinch0 = null;
+  if (!was || ev.type === "pointercancel") return;
+  if (tap && !tap.moved && performance.now() - tap.t < 450 && $("click").checked) {
+    const p = toImage(ev); tap = null;
+    if (p) {
+      focusMark = {x: p.x, y: p.y, until: performance.now() + 1500};
+      try { await api("/api/focus", {x: p.x, y: p.y}); toast("Focusing…", "ok"); } catch (e) { toast(e.message, "err"); }
+    }
+  }
+}
+cv.addEventListener("pointerup", pointerEnd); cv.addEventListener("pointercancel", pointerEnd);
+cv.addEventListener("wheel", ev => {
+  if (!bitmap) return; ev.preventDefault();
+  const p = toImage(ev), before = view.zoom; view.zoom *= ev.deltaY < 0 ? 1.15 : 1 / 1.15; clampView();
+  if (p && before !== view.zoom) { view.cx += (p.x - view.cx) * (1 - before / view.zoom); view.cy += (p.y - view.cy) * (1 - before / view.zoom); clampView(); }
+}, {passive: false});
+cv.addEventListener("dblclick", () => { view.zoom = 1; });
+$("fit").onclick = () => { view.zoom = 1; };
+
+// ------------------------------------------------------------------------------------------------ buttons
+async function guarded(btn, fn) { if (btn.disabled) return; btn.disabled = true; try { await fn(); } catch (e) { if (e instanceof AuthError) showLogin("Token refused"); else toast(e.message, "err"); } finally { btn.disabled = false; } }
+$("shoot").onclick = () => guarded($("shoot"), async () => { setState("Shooting", "live"); await api("/api/capture", {download: false}); toast("Saved on the camera's card", "ok"); setState(wantLive ? "Live" : "Ready", wantLive ? "live" : "ok"); });
+$("af").onclick = () => guarded($("af"), async () => { await api("/api/autofocus", {}); toast("Focus done", "ok"); });
+$("live").onclick = () => { if (streamAbort) stopStream(); else { startStream(); setState("Live", "live"); } };
+$("tl-go").onclick = () => guarded($("tl-go"), async () => { await api("/api/job", {type: "timelapse", interval: +$("tl-int").value, count: +$("tl-n").value}); pollStatus(); });
+$("tl-stop").onclick = () => guarded($("tl-stop"), async () => { await api("/api/job", {type: "stop"}); pollStatus(); });
+$("br-go").onclick = () => guarded($("br-go"), async () => { await api("/api/job", {type: "bracket", offsets: $("br-set").value.split(",").map(Number)}); pollStatus(); });
+$("login-form").onsubmit = async ev => {
+  ev.preventDefault(); token = $("token").value.trim();
+  try { await api("/api/status"); try { localStorage.setItem("cd_token", token); } catch (e) {} $("login").style.display = "none"; boot(); }
+  catch (e) { $("login-err").textContent = e instanceof AuthError ? "Wrong token" : e.message; }
+};
+document.addEventListener("keydown", ev => {
+  if (ev.target.matches("input,select,textarea")) return;
+  if (ev.code === "Space") { ev.preventDefault(); $("shoot").click(); } else if (ev.key === "f") $("af").click(); else if (ev.key === "l") $("live").click();
+});
+
+// ------------------------------------------------------------------------------------------------ start
+let timers = [];
+async function boot() {
+  timers.forEach(clearInterval); timers = [];
+  buildRows();
+  await pollSettings(); pollStatus();
+  timers.push(setInterval(pollSettings, 3000), setInterval(pollStatus, 1500));
+  if (!streamAbort) startStream();
+}
+requestAnimationFrame(frame);
+(async function init() {
+  try { await api("/api/status"); $("login").style.display = "none"; boot(); }
+  catch (e) { if (e instanceof AuthError) showLogin(token ? "Saved token refused" : ""); else { setState("Offline", "err"); toast(e.message, "err"); setTimeout(init, 3000); } }
+})();
+</script>
+</body>
+</html>
