@@ -91,6 +91,7 @@ class LiveView(QWidget):
         self.placeholder = "Live view off"
         self.click_to_focus = True
         self.focus_mark: tuple[float, float, float] | None = None    # (x, y, deadline) of the last touch-AF request
+        self.hud_mode = False                 # viewfinder mode: the HUD widgets carry the fps, the histogram moves to the top centre
         self.birds: list[tuple[float, float, float, float, float]] = []   # (x1, y1, x2, y2, score) of the birds in the latest analysed frame
         self._birds_until = 0.0
         self.setCursor(Qt.CrossCursor)
@@ -255,11 +256,13 @@ class LiveView(QWidget):
         p.setFont(f)
         tag = f"{self.fps:4.1f} fps" + (f"   {self.zoom:.1f}×" if self.zoom > 1.01 else "")
         p.setPen(QColor(theme.TEXT))
-        p.fillRect(QRectF(v.x() + 8, v.y() + 8, 8.0 + 7 * len(tag), 20), QColor(0, 0, 0, 140))
-        p.drawText(QPointF(v.x() + 12, v.y() + 22), tag)
+        if not self.hud_mode:
+            p.fillRect(QRectF(v.x() + 8, v.y() + 8, 8.0 + 7 * len(tag), 20), QColor(0, 0, 0, 140))
+            p.drawText(QPointF(v.x() + 12, v.y() + 22), tag)
         if self.show_hist:
-            hw, hh = 170.0, 70.0
-            r = QRectF(v.right() - hw - 10, v.bottom() - hh - 10, hw, hh)
+            hw, hh = (170.0, 56.0) if self.hud_mode else (170.0, 70.0)
+            r = (QRectF(v.center().x() - hw / 2, v.y() + 18, hw, hh) if self.hud_mode
+                 else QRectF(v.right() - hw - 10, v.bottom() - hh - 10, hw, hh))
             p.fillRect(r, QColor(0, 0, 0, 150))
             n = len(self.hist)
             pts = [QPointF(r.left(), r.bottom())]
@@ -275,7 +278,11 @@ class LiveView(QWidget):
             if self.clip_lo > 5.0:
                 msgs.append(f"shadows clipped {self.clip_lo:.0f}%")
             p.setPen(QColor(theme.WARN))
-            p.drawText(QPointF(v.x() + 12, v.bottom() - 14), "  ·  ".join(msgs))
+            text = "  ·  ".join(msgs)
+            if self.hud_mode:
+                p.drawText(QRectF(v.x(), v.y() + 80, v.width(), 18), Qt.AlignHCenter, text)
+            else:
+                p.drawText(QPointF(v.x() + 12, v.bottom() - 14), text)
 
     # ---------------------------------------------------------------------------------------------- interaction
     def wheelEvent(self, ev) -> None:

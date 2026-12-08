@@ -339,3 +339,85 @@ def test_bird_sliders_and_value_boxes_stay_in_step(win):
     assert win.bird_area.value() == 2.5
     win.bird_area.setValue(0.7)
     assert area.value() == 7
+
+
+# ---------------------------------------------------------------------------------------------------- viewfinder mode
+def test_viewfinder_hides_the_chrome_shows_the_hud_and_restores_everything(win):
+    chrome = [win.toolbar, win.side, win.panel, win.tabs, win.control_bar, win.view_controls_w]
+    assert all(not w.isHidden() for w in chrome)
+    margins = win.centre_layout.contentsMargins()
+    win.set_viewfinder(True)
+    assert win.vf.active and win.view.hud_mode and win.live_btn.isChecked()
+    assert all(w.isHidden() for w in chrome) and win.isFullScreen()
+    assert all(not w.isHidden() for w in (win.vf.shutter, win.vf.af_btn, win.vf.strip, win.vf.exit_btn, *win.vf.tools.values()))
+    assert win.centre_layout.contentsMargins().left() == 0
+    win.set_viewfinder(False)
+    assert not win.vf.active and not win.view.hud_mode and not win.isFullScreen()
+    assert all(not w.isHidden() for w in chrome) and win.centre_layout.contentsMargins() == margins
+    assert all(w.isHidden() for w in win.vf.widgets)
+
+
+def test_viewfinder_needs_a_connection_and_ends_with_it(win):
+    win.set_viewfinder(True)
+    win.toggle_connection()
+    assert pump(lambda: not win.vf.active)                       # disconnecting leaves the mode by itself
+    assert not win.isFullScreen() and not win.toolbar.isHidden()
+    win.set_viewfinder(True)
+    assert not win.vf.active                                     # not connected: nothing happens
+
+
+def test_viewfinder_controls_work_and_stay_in_step_with_the_normal_ones(win, monkeypatch):
+    calls = []
+    win.cam.capture = lambda dest: calls.append(("capture", dest))
+    win.cam.autofocus = lambda: calls.append("af")
+    win.set_viewfinder(True)
+    win.vf.shutter.click()
+    win.vf.af_btn.click()
+    assert calls == [("capture", win._dest()), "af"]
+    hist = win.hist_chk.isChecked()
+    win.vf.tools["hist"].click()
+    assert win.hist_chk.isChecked() == (not hist) and win.vf.tools["hist"].isChecked() == (not hist)
+    win.peak_chk.setChecked(True)                                # changed elsewhere: the round button follows
+    assert win.vf.tools["peak"].isChecked()
+    g = win.grid_combo.currentIndex()
+    win.vf.tools["grid"].click()
+    assert win.grid_combo.currentIndex() == (g + 1) % win.grid_combo.count()
+    win.shooting = True
+    win._refresh_ui()
+    assert not win.vf.shutter.isEnabled()                        # busy camera: no second shot
+    win.shooting = False
+    win.set_viewfinder(False)
+
+
+def test_viewfinder_exposure_strip_shows_values_and_offers_the_other_choices(win, monkeypatch):
+    from PySide6.QtWidgets import QMenu
+    win.set_viewfinder(True)
+    assert [b.value for b in win.vf.exposure.values()] == ["1/125", "5.6", "400", "0"]
+    assert win.vf.exposure["shutter"].isEnabled()                  # the simulator is in M: all four can be changed
+    menus = []
+    monkeypatch.setattr(QMenu, "popup", lambda self, pos=None: menus.append(self))
+    sets = []
+    win.cam.set_setting = lambda k, v: sets.append((k, v))
+    win.vf.exposure["iso"].click()
+    assert len(menus) == 1 and [a.text() for a in menus[0].actions()][:3] == ["100", "200", "400"]
+    assert [a.text() for a in menus[0].actions() if a.isChecked()] == ["400"]
+    menus[0].actions()[3].trigger()                               # 800
+    assert sets == [("iso", "800")]
+    win.set_viewfinder(False)
+
+
+def test_viewfinder_layout_has_no_overlaps_in_a_narrow_and_a_wide_window(win):
+    from PySide6.QtCore import QRect
+    win.bird_chk.setChecked(True)
+    win.set_viewfinder(True)
+    for w_, h_ in ((800, 800), (1440, 900), (1920, 1080)):
+        win.view.resize(w_, h_)
+        win.vf.reposition()
+        v = QRect(0, 0, w_, h_)
+        boxes = {"strip": win.vf.strip, "bird": win.vf.bird_chip, "shutter": win.vf.shutter, "af": win.vf.af_btn, "status": win.vf.status}
+        geo = {k: b.geometry() for k, b in boxes.items()}
+        assert all(v.contains(g) for g in geo.values()), (w_, geo)
+        for a, b in (("strip", "bird"), ("strip", "shutter"), ("bird", "shutter"), ("af", "shutter")):
+            assert not geo[a].intersects(geo[b]), (w_, a, b, geo)
+    win.view.grab()                                               # painting the viewfinder state must not raise
+    win.set_viewfinder(False)

@@ -225,3 +225,16 @@ Real eye focus therefore comes from the camera's own subject detection; the "cen
 live view frame (about 1 MP), not the full-resolution photo. Small songbirds far from the lens may fall below the detector's reach: lower *Minimum size* and
 *Minimum certainty* at the price of false alarms. Test photos for the automated tests go in `tests/data/` (see the README there).
 **Not yet tried with the real camera.**
+
+
+## Window layout and viewfinder mode (desktop)
+
+The main window has a **sidebar** with one page of controls per function (Capture = where the pictures go, Exposure, Timelapse, Bracketing, Birds); pages that need a
+camera are greyed out until it is connected. Under the live view: the live on/off button, grid and overlay toggles; then the **Shots / Console** tabs and a bar with the
+exposure as big read-outs, self-timer, **Autofocus** and **SHOOT**. While no camera is connected the live view is replaced by a panel that says what to do, or what went wrong
+(for instance *the bridge answers, but it has no camera*), with a **Retry** button; the error is also shown under the view and the Console tab comes to the front.
+
+**Viewfinder mode** (toolbar button, key **V**; **Esc** or *Exit* leaves it): the live view full screen with the controls laid over it: state chips on top, round buttons on the left
+(grid, histogram, peaking, reset zoom, bird watch), autofocus and a big shutter on the right, the exposure along the bottom (click a value to choose another), and the bird watch
+status. Click the image to focus, wheel to zoom, Space to shoot as usual. Qt has no background blur, so the panels are plain translucent dark boxes.
+Disconnecting leaves the mode by itself. (The Autofocus key stays **F**; the design sketch used F for the viewfinder, which would have clashed.)

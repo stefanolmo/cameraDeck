@@ -17,6 +17,7 @@ from .backend import CameraInfo, Setting, parse_shutter
 from .birds import YoloxDetector, default_model_path, focus_point
 from .birdwatch import BirdConfig, BirdWatcher, ModelDownloader, save_detection
 from .sleepguard import SleepGuard
+from .viewfinder import Viewfinder
 from .controller import CameraController
 from .liveview import GRIDS, LiveView
 from .theme import icon
@@ -90,6 +91,7 @@ class MainWindow(QMainWindow):
     # ================================================================================================ UI construction
     def _build_toolbar(self) -> None:
         tb = QToolBar()
+        self.toolbar = tb
         tb.setMovable(False)
         tb.setIconSize(QSize(20, 20))
         self.addToolBar(tb)
@@ -122,6 +124,10 @@ class MainWindow(QMainWindow):
         self.wifi_btn.setToolTip("Wi-Fi networks seen by the Raspberry Pi, with signal strength; switch the Pi to another one")
         self._wifi_action = tb.addWidget(self.wifi_btn)
         self._wifi_dialog = None
+        self.vf_btn = QToolButton()
+        self.vf_btn.setIcon(icon("expand"))
+        self.vf_btn.setToolTip("Viewfinder mode: the live view full screen with the controls laid over it (V; Esc to leave)")
+        tb.addWidget(self.vf_btn)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
@@ -166,14 +172,18 @@ class MainWindow(QMainWindow):
         cl = QVBoxLayout(centre)
         cl.setContentsMargins(12, 12, 12, 12)
         cl.setSpacing(10)
+        self.centre_layout = cl
+        self.view_controls_w = self._view_controls()
+        self.control_bar = self._control_bar()
         cl.addWidget(self.view_stack, 1)
-        cl.addLayout(self._view_controls())
+        cl.addWidget(self.view_controls_w)
         cl.addWidget(self.error_bar)
         cl.addWidget(self.tabs)
-        cl.addWidget(self._control_bar())
+        cl.addWidget(self.control_bar)
 
         # ---- left: one button per function; right: the controls of the chosen one
         side = QFrame()
+        self.side = side
         side.setObjectName("sidebar")
         side.setFixedWidth(84)
         sl = QVBoxLayout(side)
@@ -203,6 +213,7 @@ class MainWindow(QMainWindow):
         self.inspector.addWidget(self._page("Bracketing", [self._card_bracket()]))
         self.inspector.addWidget(self._page_birds())
         panel = QFrame()
+        self.panel = panel
         panel.setObjectName("inspector")
         panel.setFixedWidth(420)
         pl = QVBoxLayout(panel)
@@ -219,6 +230,8 @@ class MainWindow(QMainWindow):
         hl.addWidget(centre, 1)
         hl.addWidget(panel)
         self.setCentralWidget(root)
+        self.vf = Viewfinder(self)
+        self._vf_saved: dict = {}
 
     def _page(self, title: str, widgets: list) -> QScrollArea:
         """One page of the right-hand panel: a title and its cards, scrolling if the window is short."""
@@ -238,9 +251,11 @@ class MainWindow(QMainWindow):
         sa.setWidget(body)
         return sa
 
-    def _view_controls(self) -> QHBoxLayout:
+    def _view_controls(self) -> QWidget:
         """The strip under the live view: live on/off, grid and the overlays."""
-        row = QHBoxLayout()
+        box = QWidget()
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(14)
         self.live_btn = QPushButton(" Start live view")
         self.live_btn.setIcon(icon("eye"))
@@ -266,7 +281,7 @@ class MainWindow(QMainWindow):
             row.addWidget(w)
         row.addStretch(1)
         row.addWidget(fit)
-        return row
+        return box
 
     def _control_bar(self) -> QFrame:
         """Bottom bar: the exposure as big read-outs, self-timer, autofocus and the shutter."""
@@ -551,6 +566,8 @@ class MainWindow(QMainWindow):
         act("Autofocus", Qt.Key_F, self.autofocus)
         act("Live view", Qt.Key_L, lambda: self.live_btn.isEnabled() and self.live_btn.click())
         act("Grid", Qt.Key_G, lambda: self.grid_combo.setCurrentIndex((self.grid_combo.currentIndex() + 1) % self.grid_combo.count()))
+        act("Viewfinder", Qt.Key_V, lambda: self.set_viewfinder(not self.vf.active))
+        act("Leave the viewfinder", Qt.Key_Escape, lambda: self.vf.active and self.set_viewfinder(False))
         act("Fullscreen", Qt.Key_F11, lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
 
     def _connect_signals(self) -> None:
@@ -566,6 +583,7 @@ class MainWindow(QMainWindow):
         c.fps.connect(lambda f: setattr(self.view, "fps", f))
         self.connect_btn.clicked.connect(self.toggle_connection)
         self.wifi_btn.clicked.connect(self.open_wifi_window)
+        self.vf_btn.clicked.connect(lambda: self.set_viewfinder(True))
         self.source_combo.currentIndexChanged.connect(self._on_source_changed)
         self.shoot_btn.clicked.connect(self.shoot)
         self.af_btn.clicked.connect(self.autofocus)
@@ -595,7 +613,7 @@ class MainWindow(QMainWindow):
         self.birds.detections.connect(self.view.set_birds)
         self.birds.triggered.connect(self._on_bird)
         self.birds.error.connect(self._on_bird_error)
-        self.birds.status.connect(self.bird_status.setText)
+        self.birds.status.connect(lambda t: (self.bird_status.setText(t), self.vf.update_birds()))
 
     # ================================================================================================ preferences
     def _load_prefs(self) -> None:
@@ -716,6 +734,7 @@ class MainWindow(QMainWindow):
         self._refresh_ui()
 
     def _on_disconnected(self, reason: str) -> None:
+        self.set_viewfinder(False)
         self.bird_chk.setChecked(False)
         self.connecting = False
         self.shooting = False
@@ -747,6 +766,7 @@ class MainWindow(QMainWindow):
     def _on_settings(self, s: dict) -> None:
         self.settings = s
         self.lcd.update_from(s)
+        self.vf.update_settings(s)
         for key, row in self.rows.items():
             row.update_from(s.get(key))
         b = s.get("battery")
@@ -922,6 +942,7 @@ class MainWindow(QMainWindow):
             self.sleep_guard.release()
             self.bird_status.setText("Off")
             self.view.set_birds([])
+            self.vf.update_birds()
             return
         if not self.connected:
             self._bird_refuse("Connect the camera first.")
@@ -939,6 +960,7 @@ class MainWindow(QMainWindow):
             self.live_btn.setChecked(True)             # detection works on live view frames
         self._apply_bird_cfg()
         self.bird_status.setText("Starting the detector…")
+        self.vf.update_birds()
         self.birds.start()
         if self.sleep_guard.acquire():
             self.console.append("keeping the computer awake while the bird watch is on", "info")
@@ -994,6 +1016,7 @@ class MainWindow(QMainWindow):
             self.console.append(f"cannot save the detection picture: {e}", "error")
         self._add_bird_item(frame, det, when, path)
         self.bird_status.setText(f"Last bird {when:%H:%M:%S} ({det.score * 100:.0f} %) — {self.bird_count} so far")
+        self.vf.update_birds()
         if cfg.sound:
             sound.play(cfg.sound_file)
         if not self.connected:
@@ -1087,6 +1110,7 @@ class MainWindow(QMainWindow):
         self.shoot_btn.setEnabled(idle and not tl)
         self.af_btn.setEnabled(idle)
         self.live_btn.setEnabled(ok)
+        self.vf_btn.setEnabled(ok)
         self.br_btn.setEnabled(idle and not tl)
         self.tl_btn.setEnabled(ok)
         self.delay_spin.setEnabled(ok)
@@ -1105,6 +1129,41 @@ class MainWindow(QMainWindow):
             self.nav["capture"].setChecked(True)
             self.inspector.setCurrentIndex(0)
         self._update_tl_hint()
+        self.vf.sync()
+
+    # ================================================================================================ viewfinder mode
+    def set_viewfinder(self, on: bool) -> None:
+        """Full-screen live view with the controls laid over it; everything else is hidden meanwhile."""
+        if on == self.vf.active:
+            return
+        chrome = {"toolbar": self.toolbar, "status": self.statusBar(), "side": self.side, "panel": self.panel,
+                  "controls": self.view_controls_w, "error": self.error_bar, "tabs": self.tabs, "bar": self.control_bar}
+        if on:
+            if not self.connected:
+                return
+            if not self.live_btn.isChecked():
+                self.live_btn.setChecked(True)
+            self._vf_saved = {"visible": {k: not w.isHidden() for k, w in chrome.items()}, "state": self.windowState(),
+                              "margins": self.centre_layout.contentsMargins(), "spacing": self.centre_layout.spacing()}
+            for w in chrome.values():
+                w.hide()
+            self.centre_layout.setContentsMargins(0, 0, 0, 0)
+            self.view.hud_mode = True
+            self.vf.set_active(True)
+            self.showFullScreen()
+        else:
+            self.vf.set_active(False)
+            self.view.hud_mode = False
+            saved = self._vf_saved
+            for k, w in chrome.items():
+                w.setVisible(saved.get("visible", {}).get(k, True))
+            if "margins" in saved:
+                self.centre_layout.setContentsMargins(saved["margins"])
+            if self.isFullScreen() and not (saved.get("state", Qt.WindowNoState) & Qt.WindowFullScreen):
+                self.showNormal()
+                if saved.get("state", Qt.WindowNoState) & Qt.WindowMaximized:
+                    self.showMaximized()
+        self.view.update()
 
     # ================================================================================================ lifecycle
     def closeEvent(self, ev) -> None:

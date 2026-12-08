@@ -190,12 +190,15 @@ def _bird(p, c):
     path.cubicTo(20, 15, 16, 19, 10, 19)
     path.cubicTo(7, 19, 5, 17, 3, 14)
     p.drawPath(path)
+def _expand(p, c): _poly(p, [(4, 9), (4, 4), (9, 4)]); _poly(p, [(15, 4), (20, 4), (20, 9)]); _poly(p, [(20, 15), (20, 20), (15, 20)]); _poly(p, [(9, 20), (4, 20), (4, 15)]); _poly(p, [(4, 4), (9, 9)]); _poly(p, [(20, 4), (15, 9)]); _poly(p, [(20, 20), (15, 15)]); _poly(p, [(4, 20), (9, 15)])
+def _bars(p, c): _poly(p, [(5, 20), (5, 10)]); _poly(p, [(10, 20), (10, 4)]); _poly(p, [(15, 20), (15, 12)]); _poly(p, [(20, 20), (20, 15)])
+def _peak(p, c): _poly(p, [(3, 19), (9, 7), (13, 14), (16, 10), (21, 19)], True)
 def _minus(p, c): _poly(p, [(6, 12), (18, 12)])
 def _plus(p, c): _poly(p, [(6, 12), (18, 12)]); _poly(p, [(12, 6), (12, 18)])
 
 
 _FUNCS = {n[1:]: f for n, f in globals().items() if n.startswith("_") and callable(f) and n[1:] in (
-    "play stop shutter camera eye target clock folder plug grid layers fit save reload minus plus wifi sliders bird").split()}
+    "play stop shutter camera eye target clock folder plug grid layers fit save reload minus plus wifi sliders bird expand bars peak").split()}
 
 
 def icon(name: str, color: str = TEXT) -> QIcon:
