@@ -16,6 +16,7 @@ from . import sound
 from .backend import CameraInfo, Setting, parse_shutter
 from .birds import YoloxDetector, default_model_path, focus_point
 from .birdwatch import BirdConfig, BirdWatcher, ModelDownloader, save_detection
+from .sleepguard import SleepGuard
 from .controller import CameraController
 from .liveview import GRIDS, LiveView
 from .theme import icon
@@ -68,6 +69,7 @@ class MainWindow(QMainWindow):
         self._sim_factory = None                      # tests can inject a custom simulator here
         self._bird_factory = None                     # tests can inject a fake bird detector here
         self.bird_count = 0
+        self.sleep_guard = SleepGuard()               # keeps the computer awake while the bird watch is on
         self.birds = BirdWatcher(lambda: self._bird_factory() if self._bird_factory else self._make_detector(), self)
         self._src: str | None = None                  # source currently shown in the toolbar
         self._addr = {"wifi": DEFAULT_ADDRESS, "bridge": DEFAULT_BRIDGE}   # last address typed for each source
@@ -764,6 +766,7 @@ class MainWindow(QMainWindow):
     def _toggle_birds(self, on: bool) -> None:
         if not on:
             self.birds.stop()
+            self.sleep_guard.release()
             self.bird_status.setText("Off")
             self.view.set_birds([])
             return
@@ -784,6 +787,11 @@ class MainWindow(QMainWindow):
         self._apply_bird_cfg()
         self.bird_status.setText("Starting the detector…")
         self.birds.start()
+        if self.sleep_guard.acquire():
+            self.console.append("keeping the computer awake while the bird watch is on", "info")
+        else:
+            self.console.append("could not stop the computer from sleeping: disable the automatic suspend in the system settings "
+                                "(the detection stops if the computer sleeps)", "msg")
 
     def _bird_refuse(self, why: str) -> None:
         self.bird_chk.blockSignals(True)
@@ -797,6 +805,7 @@ class MainWindow(QMainWindow):
         self.bird_chk.setChecked(False)
         self.bird_chk.blockSignals(False)
         self.birds.stop()
+        self.sleep_guard.release()
         self.bird_status.setText(msg)
         self.console.append(msg, "error")
 
@@ -935,6 +944,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, ev) -> None:
         self._closing = True
         self.birds.stop()
+        self.sleep_guard.release()
         self._save_prefs()
         self.tl.stop()
         if self.cam.is_connected:

@@ -411,3 +411,79 @@ def test_bird_preferences_persist(tmp_path):
     assert (w2.bird_conf.value(), w2.bird_cool.value(), w2.bird_focus.currentData(), w2.bird_shots.value()) == (65, 45, "center", 4)
     assert w2.bird_dir == str(tmp_path / "mybirds") and str(tmp_path / "mybirds") in w2.bird_dir_label.text()
     w2.close()
+
+
+# ---------------------------------------------------------------------------------------------------- keeping the computer awake
+def test_sleep_guard_commands_and_release_on_linux(monkeypatch):
+    from cameradeck import sleepguard
+    monkeypatch.setattr(sleepguard.sys, "platform", "linux")
+    monkeypatch.setattr(sleepguard.shutil, "which", lambda e: "/usr/bin/" + e if e in ("gnome-session-inhibit", "systemd-inhibit") else None)
+    started, killed = [], []
+
+    class P:
+        def __init__(self, cmd, **kw):
+            self.cmd, self.kw, self.pid = cmd, kw, 4000 + len(started)
+            started.append(self)
+    monkeypatch.setattr(sleepguard.subprocess, "Popen", P)
+    monkeypatch.setattr(sleepguard.os, "killpg", lambda pid, sig: killed.append(pid))
+    g = sleepguard.SleepGuard()
+    assert g.acquire() and g.active
+    assert [p.cmd[0] for p in started] == ["gnome-session-inhibit", "systemd-inhibit"]
+    assert "suspend:idle" in started[0].cmd and "--what=idle:sleep" in started[1].cmd
+    assert all(p.kw["start_new_session"] and p.cmd[-1] == str(os.getpid()) for p in started)    # watches this process's pid
+    assert g.acquire() and len(started) == 2                    # a second call does not start more
+    g.release()
+    assert sorted(killed) == [4000, 4001] and not g.active
+    g.release()                                                 # releasing twice is harmless
+
+
+def test_sleep_guard_never_raises_and_reports_when_nothing_works(monkeypatch):
+    from cameradeck import sleepguard
+    monkeypatch.setattr(sleepguard.sys, "platform", "linux")
+    monkeypatch.setattr(sleepguard.shutil, "which", lambda e: None)
+    assert sleepguard.SleepGuard().acquire() is False           # no tool on this system
+    monkeypatch.setattr(sleepguard.shutil, "which", lambda e: "/usr/bin/" + e)
+    monkeypatch.setattr(sleepguard.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(OSError("no exec")))
+    assert sleepguard.SleepGuard().acquire() is False
+    monkeypatch.setattr(sleepguard.sys, "platform", "darwin")
+    assert sleepguard.SleepGuard().commands() == [["caffeinate", "-i", "-s", "-w", str(os.getpid())]]
+
+
+@pytest.mark.skipif(not __import__("shutil").which("systemd-inhibit"), reason="needs systemd-inhibit")
+def test_sleep_guard_really_blocks_and_releases_with_systemd():
+    """With the real tool: the inhibitor shows up in `systemd-inhibit --list` while held, and is gone after release."""
+    import subprocess
+    from cameradeck.sleepguard import SleepGuard
+    g = SleepGuard()
+    if not g.acquire():
+        pytest.skip("cannot start systemd-inhibit here")
+    try:
+        time.sleep(1.0)
+        listing = subprocess.run(["systemd-inhibit", "--list", "--no-pager"], capture_output=True, text=True).stdout
+        if "Camera Deck" not in listing:
+            pytest.skip("no logind in this environment")
+    finally:
+        g.release()
+    time.sleep(1.0)
+    after = subprocess.run(["systemd-inhibit", "--list", "--no-pager"], capture_output=True, text=True).stdout
+    assert "Camera Deck" not in after
+
+
+def test_bird_watch_holds_the_computer_awake_only_while_it_runs(win, monkeypatch):
+    events = []
+
+    class G:
+        def acquire(self): events.append("acquire"); return True
+        def release(self): events.append("release")
+    win.sleep_guard = G()
+    win.bird_chk.setChecked(True)
+    assert events == ["acquire"]
+    win.bird_chk.setChecked(False)
+    assert events[-1] == "release"
+    win.bird_chk.setChecked(True)
+    win._on_bird_error("detector crashed")                      # an error also lets the computer sleep again
+    assert events[-1] == "release" and not win.bird_chk.isChecked()
+    win.bird_chk.setChecked(True)
+    win.toggle_connection()                                     # disconnecting turns the watch (and the guard) off
+    assert pump(lambda: not win.connected) and events[-1] == "release"
+    win.bird_chk.setChecked(False)

@@ -206,6 +206,10 @@ It exists only in the desktop app (not in the web interface, not on the Pi).
      subject detection **Animals**); *Centre of the bird* / *Upper part of the box* aim the AF point at the detected box;
    * **Take a picture** (1-10 shots), with the same destination rules as the Shoot button (download or card).
 5. If the camera is busy (shooting, self-timer) the focus and picture are skipped but the detection picture is still saved.
+6. **The computer is kept awake while the watch is on** (no idle suspend; the screen may still blank or lock): the app holds an inhibit lock
+   (`gnome-session-inhibit` + `systemd-inhibit` on Linux, `caffeinate` on macOS, `SetThreadExecutionState` on Windows) and releases it when you switch the watch off,
+   disconnect, close the app, or if the app dies. Closing the laptop lid still suspends it, and the camera's own standby timer still ends the live view:
+   set the camera's power-off delay / live view time limit to "no limit".
 
 **Limits, plainly.** The detector (COCO class "bird") finds a bird and a box; it does **not** find the eye, and it does not know which end of a perched bird is the head.
 Real eye focus therefore comes from the camera's own subject detection; the "centre" and "upper part" options are approximations. The detection picture is the

@@ -86,6 +86,9 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] Sequenza allarme, fuoco, scatto: tempi reali, e se la messa a fuoco ha finito prima dello scatto
 - [ ] Scatti multipli (1-10): la camera li regge senza errori
 - [ ] L'immagine di rilevamento ha data e ora leggibili ed è salvata anche con "Download pictures" spento; cartella e nomi `bird_AAAAMMGG_HHMMSS_mmm.jpg`
+- [ ] **Il PC non si sospende** con il rilevamento acceso (lascialo inattivo più del tempo di sospensione): `systemd-inhibit --list` mostra "Camera Deck" mentre è acceso e non più dopo averlo spento. Su Ubuntu anche `gnome-session-inhibit`. (Provato in questo ambiente solo con strumenti simulati: qui non c'è logind)
+- [ ] Il blocco sparisce se l'app viene chiusa di colpo (`kill -9`): nessun processo `systemd-inhibit` rimasto
+- [ ] Il timer di standby della Z50II e il limite di tempo del live view sono su "nessun limite": il live view non si ferma da solo durante una lunga attesa
 - [ ] Il suono si sente sul tuo PC (prova col pulsante Test); con il tuo file WAV
 - [ ] "Pause after a bird": un uccello fermo sul ramo non fa scattare di continuo
 - [x] Foto di prova `tests/data/images.webp` (pettirosso): riconosciuto con 0,85; il ramo secco in alto a sinistra viene scambiato per un uccello con 0,64 (falso positivo). Per questo la certezza minima predefinita è 70 %
