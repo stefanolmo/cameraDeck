@@ -1,6 +1,6 @@
 # Da verificare sull'hardware reale
 
-Aggiornato al 2026-12-08. Tutto quello che sta sotto è scritto e superato dai test automatici (simulatore, `nmcli` e libgphoto2 finti),
+Aggiornato al 2026-12-09. Tutto quello che sta sotto è scritto e superato dai test automatici (simulatore, `nmcli` e libgphoto2 finti),
 ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esito quando lo provi.
 
 ## Già confermato sull'hardware
@@ -11,6 +11,7 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [x] Click sull'immagine per l'autofocus (dopo la correzione della griglia 6000x4000)
 - [x] Hotspot `CameraDeck-Setup` e cambio di rete dalla pagina web
 - [x] RAW + JPEG: dopo il riavvio del servizio lo scatto funziona
+- [x] Interfaccia web sulla rete Wi-Fi: Chrome su Mac (tutto, live view compreso) e Chrome su iPhone (live view dopo la correzione dello stream `octet-stream`)
 
 ## Scatto e qualità
 - [ ] RAW + JPEG con download: sul PC arriva il `.JPG` (non il `.NEF`)? Sulla scheda ci sono tutti e due i file?
@@ -61,9 +62,8 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] Rete nascosta (SSID non in elenco): digitata a mano non è prevista dalla finestra, solo dalla pagina `CameraDeck-Setup`: decidere se serve
 
 ## Interfaccia web (nuova)
-- [ ] **iPhone (Chrome = WebKit):** il live view non partiva mentre il resto funzionava. Corretti: stream con tipo `application/octet-stream` (WebKit tratta `multipart/x-mixed-replace` in modo speciale anche con `fetch`), ripiego senza `createImageBitmap`, motivo dell'errore mostrato al posto del riquadro nero. **Da riprovare sul telefono**; se ancora nero, leggere il messaggio "Live view: …" nel riquadro
-- [ ] `http://<indirizzo-del-pi>:8080/` si apre da telefono, login con il token, live view fluido (fps mostrati in basso a sinistra)
-- [ ] Su iPhone (Safari): lo stream MJPEG e il tocco per l'AF funzionano; il pinch-zoom non scorre la pagina
+- [ ] Live view della web: fps reali sul telefono (mostrati in basso a sinistra) e su Safari, se lo usi
+- [ ] Su iPhone: il tocco per l'AF funziona; il pinch-zoom non fa scorrere la pagina
 - [ ] Lo scatto dalla web lascia la foto **sulla scheda** (nessun download) e serve la scheda nella camera
 - [ ] Autofocus a tocco dalla web: il riquadro ambra e quello sul display della camera coincidono
 - [ ] Impostazioni (tempo, ISO, qualità...) con i nomi corretti della Z50II, anche dalla web
