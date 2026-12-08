@@ -485,5 +485,5 @@ def test_bird_watch_holds_the_computer_awake_only_while_it_runs(win, monkeypatch
     assert events[-1] == "release" and not win.bird_chk.isChecked()
     win.bird_chk.setChecked(True)
     win.toggle_connection()                                     # disconnecting turns the watch (and the guard) off
-    assert pump(lambda: not win.connected) and events[-1] == "release"
+    assert pump(lambda: events[-1] == "release")                # wait for the GUI to handle the disconnect, not just the worker
     win.bird_chk.setChecked(False)
