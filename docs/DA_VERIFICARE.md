@@ -61,6 +61,7 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] Rete nascosta (SSID non in elenco): digitata a mano non è prevista dalla finestra, solo dalla pagina `CameraDeck-Setup`: decidere se serve
 
 ## Interfaccia web (nuova)
+- [ ] **iPhone (Chrome = WebKit):** il live view non partiva mentre il resto funzionava. Corretti: stream con tipo `application/octet-stream` (WebKit tratta `multipart/x-mixed-replace` in modo speciale anche con `fetch`), ripiego senza `createImageBitmap`, motivo dell'errore mostrato al posto del riquadro nero. **Da riprovare sul telefono**; se ancora nero, leggere il messaggio "Live view: …" nel riquadro
 - [ ] `http://<indirizzo-del-pi>:8080/` si apre da telefono, login con il token, live view fluido (fps mostrati in basso a sinistra)
 - [ ] Su iPhone (Safari): lo stream MJPEG e il tocco per l'AF funzionano; il pinch-zoom non scorre la pagina
 - [ ] Lo scatto dalla web lascia la foto **sulla scheda** (nessun download) e serve la scheda nella camera

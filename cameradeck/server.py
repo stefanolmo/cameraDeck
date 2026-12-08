@@ -341,8 +341,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _get_api_stream(self, _):
         br = self.server.bridge
+        # ?raw=1 (the web page): same framing but a neutral content type. Safari handles multipart/x-mixed-replace specially even
+        # for fetch(), which breaks the page's own frame parser; browsers showing the URL in an <img> use the plain endpoint.
+        raw = "raw=1" in urlsplit(self.path).query
         self.send_response(200)
-        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Content-Type", "application/octet-stream" if raw else "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()

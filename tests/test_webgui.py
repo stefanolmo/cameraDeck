@@ -198,3 +198,13 @@ def test_jobs_over_http(srv):
     assert st["state"] == "done" and st["done"] == 2
     code, body = post({"type": "timelapse", "interval": 0.1, "count": 3})
     assert code == 400 and "interval" in body["error"]
+
+
+def test_page_stream_uses_a_neutral_content_type_and_the_same_framing(srv):
+    c = http.client.HTTPConnection(*srv.addr, timeout=5)
+    c.request("GET", "/api/stream?raw=1", headers={"Authorization": "Bearer tok"})
+    r = c.getresponse()
+    assert r.getheader("Content-Type") == "application/octet-stream" and r.getheader("X-Content-Type-Options") == "nosniff"
+    head = r.read(120)
+    assert head.startswith(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ")      # the page's parser relies on this
+    c.close()

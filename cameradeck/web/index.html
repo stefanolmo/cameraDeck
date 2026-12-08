@@ -212,14 +212,30 @@ function find(buf, pat, from = 0) {
   return -1;
 }
 const CRLF2 = [13, 10, 13, 10];
+let streamWatch = null;
+function streamProblem(msg) {                                   // never leave the user with a silent black box
+  console.error("live view:", msg);
+  if (!bitmap) { $("hint").textContent = "Live view: " + msg; $("hint").style.display = "flex"; }
+}
+function decodeFrame(blob) {                                    // createImageBitmap is missing on older phones: fall back to <img>
+  if (typeof createImageBitmap === "function") return createImageBitmap(blob);
+  return new Promise((ok, fail) => {
+    const url = URL.createObjectURL(blob), img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); ok(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); fail(new Error("bad JPEG")); };
+    img.src = url;
+  });
+}
 async function startStream() {
   if (streamAbort) return;
   const ctl = new AbortController(); streamAbort = ctl; wantLive = true;
   $("live").textContent = "Stop live view";
   try {
-    const r = await fetch("/api/stream", {headers: token ? {Authorization: "Bearer " + token} : {}, signal: ctl.signal});
+    const r = await fetch("/api/stream?raw=1", {headers: token ? {Authorization: "Bearer " + token} : {}, signal: ctl.signal});
     if (r.status === 401) { streamAbort = null; return showLogin("Token refused"); }
     if (!r.ok) throw new Error("stream error " + r.status);
+    if (!r.body || !r.body.getReader) throw new Error("this browser cannot read a live stream: update it");
+    streamWatch = setTimeout(() => { if (!bitmap) streamProblem("no picture received after 8 s (camera busy or switched off?)"); }, 8000);
     const reader = r.body.getReader(); let buf = new Uint8Array(0);
     for (;;) {
       const {value, done} = await reader.read(); if (done) break;
@@ -231,15 +247,17 @@ async function startStream() {
         const n = +m[1], start = h + 4; if (buf.length < start + n) break;
         const blob = new Blob([buf.subarray(start, start + n)], {type: "image/jpeg"});
         buf = buf.subarray(start + n);
-        createImageBitmap(blob).then(b => { if (bitmap) bitmap.close?.(); bitmap = b; frames++; frameStamp++; $("hint").style.display = "none"; }).catch(() => {});
+        decodeFrame(blob).then(b => { if (bitmap && bitmap.close) bitmap.close(); bitmap = b; frames++; frameStamp++; $("hint").style.display = "none"; })
+          .catch(e => streamProblem("cannot decode the picture: " + (e && e.message || e)));
       }
     }
-  } catch (e) { if (e.name === "AbortError") return; }
+  } catch (e) { if (e.name === "AbortError") return; streamProblem(e.message || String(e)); }
+  clearTimeout(streamWatch);
   if (streamAbort === ctl) streamAbort = null;
   if (wantLive) setTimeout(startStream, 1000);                      // camera switched off, Pi restarting...: keep trying
 }
 function stopStream() {
-  wantLive = false; if (streamAbort) { streamAbort.abort(); streamAbort = null; }
+  wantLive = false; clearTimeout(streamWatch); if (streamAbort) { streamAbort.abort(); streamAbort = null; }
   $("live").textContent = "Start live view"; bitmap = null; $("hint").textContent = "Live view off"; $("hint").style.display = "flex";
   setState(connected ? "Ready" : "No camera", connected ? "ok" : "err");
 }
