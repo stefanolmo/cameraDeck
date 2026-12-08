@@ -59,7 +59,12 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] I valori di segnale in percentuale sono plausibili rispetto all'app del telefono (barre verde ≥ 60, ambra ≥ 35, rosso sotto)
 - [ ] La finestra si aggiorna da sola ogni 10 s senza bloccare l'interfaccia; "out of range" per le reti salvate non visibili
 - [ ] Rischio noto: la password della rete nuova viaggia in HTTP semplice sulla rete locale (protetta solo dal token)
-- [ ] Rete nascosta (SSID non in elenco): digitata a mano non è prevista dalla finestra, solo dalla pagina `CameraDeck-Setup`: decidere se serve
+- [ ] **Add network…** (rete nuova o nascosta): "Save" salva senza cambiare rete e il Pi non si sposta; la rete compare come "Saved / out of range" (`nmcli connection show`)
+- [ ] "Save and switch now" su una rete nascosta con password: il Pi la raggiunge (profilo con `802-11-wireless.hidden yes`)
+- [ ] Reinserire il nome di una rete già salvata aggiorna la password senza creare un doppione (`NomeRete 1`)
+- [ ] Rete aperta (senza password) aggiunta e raggiunta
+- [ ] Il permesso su `nmcli` basta anche per `connection add` / `connection modify` (come per il cambio rete; altrimenti il messaggio d'errore compare nella finestra)
+- [ ] Non coperto: reti WPA-Enterprise e WPA3-SAE (solo WPA/WPA2 con password e reti aperte)
 
 ## Interfaccia web (nuova)
 - [ ] Live view della web: fps reali sul telefono (mostrati in basso a sinistra) e su Safari, se lo usi

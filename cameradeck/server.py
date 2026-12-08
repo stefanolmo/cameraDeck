@@ -21,6 +21,7 @@ API (JSON unless noted; every request needs `Authorization: Bearer <token>` when
     POST /api/focus       {"x", "y"}  touch autofocus, fractions 0..1 of the live view image
     GET  /api/wifi        ?rescan=1 for a fresh radio scan -> {"current", "networks": [{"ssid", "signal" 0-100, "security",
                           "known", "active", "visible"}]}   (needs NetworkManager)
+    POST /api/wifi/add    {"ssid", "password"?, "hidden"?}  save a network (WPA/WPA2 or open) without joining it; answers when done
     POST /api/wifi/connect {"ssid", "password"?}  answers at once, then (1 s later) switches this machine to that network:
                           the connection to the bridge drops and the client must join the same network
 
@@ -418,6 +419,21 @@ class _Handler(BaseHTTPRequestHandler):
                  for s in sorted(set(known) - seen)]                       # saved but out of range
         current = next((r["ssid"] for r in rows if r["active"]), "") or wifi_name()
         self._json({"current": current, "networks": rows})
+
+    def _post_api_wifi_add(self, body):
+        nm = self._nm()
+        ssid, password, hidden = str(body["ssid"]), str(body.get("password", "")), bool(body.get("hidden", False))
+        if not ssid or len(ssid.encode()) > 32:
+            raise ValueError("invalid network name")
+        if password and not 8 <= len(password) <= 63:
+            raise ValueError("a Wi-Fi password must be 8-63 characters")
+        with self.server.wifi_lock:
+            updated = ssid in nm.known_ssids()
+            ok, msg = nm.add_profile(ssid, password, hidden)
+        if not ok:
+            raise CameraError(f"cannot save the network: {msg}")
+        log(f"wifi network {ssid!r} {'updated' if updated else 'saved'}")
+        self._json({"ok": True, "updated": updated})
 
     def _post_api_wifi_connect(self, body):
         nm = self._nm()

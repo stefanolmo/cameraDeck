@@ -154,6 +154,25 @@ class NM:
                 out[ssid] = name
         return out
 
+    def add_profile(self, ssid: str, password: str = "", hidden: bool = False) -> tuple[bool, str]:
+        """Save a network (WPA/WPA2-PSK or open) WITHOUT joining it: the Pi will use it automatically when it is in range.
+        An already saved network of the same name is updated instead of duplicated."""
+        known = self.known_ssids()
+        if ssid in known:
+            args = ["connection", "modify", "id", known[ssid], "802-11-wireless.hidden", "yes" if hidden else "no",
+                    "connection.autoconnect", "yes"]
+            if password:
+                args += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]
+        else:
+            args = ["connection", "add", "type", "wifi", "ifname", self.wifi_device(), "con-name", ssid, "ssid", ssid,
+                    "connection.autoconnect", "yes"]
+            if password:
+                args += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]
+            if hidden:
+                args += ["802-11-wireless.hidden", "yes"]
+        rc, out = self.run_priv(*args)
+        return rc == 0, out
+
     def active_wifi_profile(self) -> str:
         rc, text = self.run("-t", "-f", "NAME,TYPE", "connection", "show", "--active")
         for line in text.splitlines():

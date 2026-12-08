@@ -165,6 +165,10 @@ signal bar and percentage (green ≥ 60, amber ≥ 35, red below), which one it 
 as "out of range"). Select one and **Switch to this network**; a new secured network asks for its password. The list refreshes by itself every
 10 s from NetworkManager's cache; **Scan** asks for a fresh radio scan.
 
+**Add network…** adds a network that is not in the list (a hidden one, or one out of range right now): network name, WPA/WPA2 password or open, "hidden" tick.
+**Save** only remembers it (the Pi joins it by itself when it is in range, nothing changes now); **Save and switch now** also makes the Pi join it (same warning as below).
+Typing the name of a network that is already saved updates its password instead of duplicating it. Only open and WPA/WPA2-password networks (not WPA-Enterprise, not login pages).
+
 Switching drops the connection to the bridge: put the PC on the same network and press Connect again. If the Pi cannot join (wrong password, out of
 range) it removes the half-made profile and returns to the previous network. If it ends up with no network at all, `CameraDeck-Setup` opens.
 The password you type travels over the bridge's plain HTTP (protected only by the token): use it on a network you trust.

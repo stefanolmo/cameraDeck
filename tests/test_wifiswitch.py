@@ -52,6 +52,13 @@ class FakeNM:
         self.calls.append(f"forget {name}")
         self.saved = {k: v for k, v in self.saved.items() if v != name}
 
+    def add_profile(self, ssid, pw, hidden):
+        self.calls.append(f"add {ssid} pw={pw!r} hidden={hidden}")
+        if ssid == "Refused":
+            return False, "Insufficient privileges"
+        self.saved[ssid] = self.saved.get(ssid, ssid)
+        return True, ""
+
 
 def test_scan_parses_in_use_signal_and_escapes(monkeypatch):
     out = " :Other:30:WPA2\n*:My\\:Net:77:WPA2\n :My\\:Net:40:WPA2\n :Open:55:\n"
@@ -142,6 +149,12 @@ class FakeClient:
     def __init__(self, store):
         self.store = store
 
+    def wifi_add(self, ssid, password="", hidden=False):
+        if ssid == "Refused":
+            raise RuntimeError("cannot save the network: Insufficient privileges")
+        self.store["add"] = (ssid, password, hidden)
+        return {"ok": True, "updated": ssid == "Home"}
+
     def wifi_list(self, rescan=False):
         self.store["listed"] = self.store.get("listed", 0) + 1
         return {"current": "Home", "networks": [
@@ -211,3 +224,126 @@ def test_main_window_shows_the_wifi_button_only_for_the_bridge():
     w.source_combo.setCurrentIndex(w.source_combo.findData("bridge"))
     assert w._wifi_action.isVisible()
     w.close()
+
+
+# ---------------------------------------------------------------------------------------------------- adding a network
+def _run_recorder(monkeypatch, saved_profiles=None):
+    """NM whose nmcli calls are recorded; `connection show` answers like a Pi with the given saved networks."""
+    nm = ws.NM("wlan0")
+    calls = []
+    saved = saved_profiles or {}
+
+    def run(*args, timeout=30.0, sudo=False):
+        calls.append(args)
+        if args[:4] == ("-t", "-f", "NAME,TYPE", "connection"):
+            return 0, "\n".join(f"{n}:802-11-wireless" for n in saved)
+        if args[:3] == ("-t", "-f", "802-11-wireless.ssid"):
+            return 0, "802-11-wireless.ssid:" + saved.get(args[-1], args[-1])
+        return 0, ""
+    monkeypatch.setattr(nm, "run", run)
+    return nm, calls
+
+
+def test_add_profile_builds_the_right_nmcli_commands(monkeypatch):
+    nm, calls = _run_recorder(monkeypatch)
+    assert nm.add_profile("Studio", "studio-pw", False) == (True, "")
+    add = [c for c in calls if c[:2] == ("connection", "add")][0]
+    assert add[add.index("ssid") + 1] == "Studio" and add[add.index("wifi-sec.psk") + 1] == "studio-pw"
+    assert "wifi-sec.key-mgmt" in add and "802-11-wireless.hidden" not in add and add[add.index("ifname") + 1] == "wlan0"
+
+    nm, calls = _run_recorder(monkeypatch)
+    nm.add_profile("Secret", "12345678", True)
+    add = [c for c in calls if c[:2] == ("connection", "add")][0]
+    assert add[add.index("802-11-wireless.hidden") + 1] == "yes"
+
+    nm, calls = _run_recorder(monkeypatch)
+    nm.add_profile("OpenCafe", "", False)
+    add = [c for c in calls if c[:2] == ("connection", "add")][0]
+    assert "wifi-sec.psk" not in add and "wifi-sec.key-mgmt" not in add               # an open network has no security block
+
+
+def test_add_profile_updates_an_existing_saved_network_instead_of_duplicating(monkeypatch):
+    nm, calls = _run_recorder(monkeypatch, {"Home": "Home"})
+    nm.add_profile("Home", "new-password", False)
+    assert not [c for c in calls if c[:2] == ("connection", "add")]
+    mod = [c for c in calls if c[:2] == ("connection", "modify")][0]
+    assert mod[:4] == ("connection", "modify", "id", "Home") and mod[mod.index("wifi-sec.psk") + 1] == "new-password"
+
+
+def test_api_adds_a_network_without_switching(srv):
+    cam = RemoteCamera(srv.addr, "tok")
+    assert cam.wifi_add("Studio", "studio-pw", True) == {"ok": True, "updated": False}
+    assert cam.wifi_add("Home", "other-pw-1", False)["updated"] is True
+    nm = srv.nm_fake
+    assert "add Studio pw='studio-pw' hidden=True" in nm.calls
+    assert nm.active == "Home" and not any(c.startswith(("join", "up")) for c in nm.calls)      # the Pi stayed where it was
+    with pytest.raises(Exception, match="8-63"):
+        cam.wifi_add("Studio", "short")
+    with pytest.raises(Exception, match="Insufficient privileges"):
+        cam.wifi_add("Refused", "12345678")
+
+
+def test_add_dialog_validates_and_reports_what_was_chosen(monkeypatch):
+    from cameradeck.wifidialog import AddNetworkDialog
+    d = AddNetworkDialog()
+    assert not d.save_btn.isEnabled() and "name" in d.problem.text()
+    d.ssid.setText("  My Net ")
+    assert not d.switch_btn.isEnabled() and "8 to 63" in d.problem.text()
+    d.password.setText("1234567")
+    assert not d.save_btn.isEnabled()
+    d.password.setText("12345678")
+    assert d.save_btn.isEnabled() and d.switch_btn.isEnabled()
+    d.hidden.setChecked(True)
+    d.security.setCurrentIndex(1)                                                      # open network: no password needed
+    assert not d.password.isEnabled() and d.save_btn.isEnabled()
+    d.save_btn.click()
+    assert d.values() == {"ssid": "My Net", "password": "", "hidden": True, "switch": False}
+    d2 = AddNetworkDialog()
+    d2.ssid.setText("Other")
+    d2.password.setText("longenough")
+    d2.show_pw.setChecked(True)
+    assert d2.password.echoMode() == d2.password.EchoMode.Normal
+    d2.switch_btn.click()
+    assert d2.values() == {"ssid": "Other", "password": "longenough", "hidden": False, "switch": True}
+
+
+def test_dialog_adds_a_network_without_switching_and_shows_failures(monkeypatch):
+    store = {}
+    dlg = WifiDialog(lambda: FakeClient(store))
+    dlg.show()
+    assert pump(lambda: dlg.table.rowCount() == 3)
+    monkeypatch.setattr(dlg, "_ask_new_network", lambda: {"ssid": "Studio", "password": "studio-pw", "hidden": True, "switch": False})
+    dlg.add_btn.click()
+    assert pump(lambda: "Saved" in dlg.note.text() and "Studio" in dlg.note.text())
+    assert store["add"] == ("Studio", "studio-pw", True) and "connect" not in store      # no switch, no confirmation
+    assert dlg.add_btn.isEnabled() and not dlg._adding
+    monkeypatch.setattr(dlg, "_ask_new_network", lambda: {"ssid": "Home", "password": "x" * 8, "hidden": False, "switch": False})
+    dlg.add_btn.click()
+    assert pump(lambda: "Updated" in dlg.note.text())
+    monkeypatch.setattr(dlg, "_ask_new_network", lambda: {"ssid": "Refused", "password": "12345678", "hidden": False, "switch": False})
+    dlg.add_btn.click()
+    assert pump(lambda: "Insufficient privileges" in dlg.note.text()) and dlg.add_btn.isEnabled()
+    monkeypatch.setattr(dlg, "_ask_new_network", lambda: None)                         # cancelled: nothing happens
+    store.clear()
+    dlg.add_btn.click()
+    assert store == {}
+    dlg.close()
+
+
+def test_dialog_add_and_switch_asks_for_confirmation_then_joins(monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    store = {}
+    dlg = WifiDialog(lambda: FakeClient(store))
+    dlg.show()
+    assert pump(lambda: dlg.table.rowCount() == 3)
+    monkeypatch.setattr(dlg, "_ask_new_network", lambda: {"ssid": "Hidden1", "password": "pw-hidden1", "hidden": True, "switch": True})
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
+    dlg.add_btn.click()
+    assert "connect" not in store and "add" not in store                               # declined: nothing was sent
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    got = []
+    dlg.switched.connect(got.append)
+    dlg.add_btn.click()
+    assert pump(lambda: got == ["Hidden1"]) and store["connect"] == ("Hidden1", "pw-hidden1")
+    assert not dlg.add_btn.isEnabled()                                                 # the list is stale until reopened
+    dlg.close()

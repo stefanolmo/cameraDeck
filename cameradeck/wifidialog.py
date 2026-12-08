@@ -10,8 +10,9 @@ from typing import Callable
 
 from PySide6.QtCore import QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox,
-                               QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog,
+                               QLabel, QLineEdit, QMessageBox, QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout)
 
 from . import theme
 
@@ -56,10 +57,87 @@ class SignalDelegate(QStyledItemDelegate):
         p.restore()
 
 
+class AddNetworkDialog(QDialog):
+    """Form for a network that is not in the list: a hidden one, or one that is out of range. WPA/WPA2 (password) or open."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Add a Wi-Fi network")
+        self.switch = False
+        self.ssid = QLineEdit()
+        self.ssid.setMaxLength(32)
+        self.ssid.setPlaceholderText("network name (SSID)")
+        self.security = QComboBox()
+        self.security.addItem("WPA / WPA2 (password)", "psk")
+        self.security.addItem("Open (no password)", "open")
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        self.password.setMaxLength(63)
+        self.password.setPlaceholderText("8 to 63 characters")
+        self.show_pw = QCheckBox("Show the password")
+        self.hidden = QCheckBox("Hidden network (the name is not broadcast)")
+        self.problem = QLabel("")
+        self.problem.setObjectName("muted")
+        self.problem.setWordWrap(True)
+        self.save_btn = QPushButton("Save")
+        self.save_btn.setToolTip("Remember the network: the Pi will join it by itself whenever it is in range. Nothing changes now.")
+        self.switch_btn = QPushButton("Save and switch now")
+        self.switch_btn.setObjectName("primary")
+        self.switch_btn.setToolTip("Save it and make the Pi join it right away (the connection to the camera drops)")
+        cancel = QPushButton("Cancel")
+        form = QFormLayout()
+        form.addRow("Network", self.ssid)
+        form.addRow("Security", self.security)
+        form.addRow("Password", self.password)
+        form.addRow("", self.show_pw)
+        form.addRow("", self.hidden)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(cancel)
+        row.addWidget(self.save_btn)
+        row.addWidget(self.switch_btn)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addWidget(self.problem)
+        lay.addLayout(row)
+        self.resize(460, self.sizeHint().height())
+        self.ssid.textChanged.connect(self._validate)
+        self.password.textChanged.connect(self._validate)
+        self.security.currentIndexChanged.connect(self._validate)
+        self.show_pw.toggled.connect(lambda on: self.password.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
+        cancel.clicked.connect(self.reject)
+        self.save_btn.clicked.connect(lambda: self._done(False))
+        self.switch_btn.clicked.connect(lambda: self._done(True))
+        self._validate()
+
+    def _validate(self) -> None:
+        open_net = self.security.currentData() == "open"
+        self.password.setEnabled(not open_net)
+        self.show_pw.setEnabled(not open_net)
+        name = self.ssid.text().strip()
+        msg = ("Enter the network name." if not name else
+               "" if open_net else
+               "The password must be 8 to 63 characters." if not 8 <= len(self.password.text()) <= 63 else "")
+        self.problem.setText(msg)
+        for b in (self.save_btn, self.switch_btn):
+            b.setEnabled(not msg)
+
+    def _done(self, switch: bool) -> None:
+        self.switch = switch
+        self.accept()
+
+    def values(self) -> dict:
+        open_net = self.security.currentData() == "open"
+        return {"ssid": self.ssid.text().strip(), "password": "" if open_net else self.password.text(),
+                "hidden": self.hidden.isChecked(), "switch": self.switch}
+
+
 class WifiDialog(QDialog):
     loaded = Signal(object)          # dict from the bridge
     load_failed = Signal(str)
     switched = Signal(str)           # ssid the bridge was told to join
+    added = Signal(str, bool)        # ssid saved on the Pi, True if an existing saved network was updated
+    add_failed = Signal(str)
 
     COLS = ["Signal", "Network", "Security", "Status"]
 
@@ -72,6 +150,7 @@ class WifiDialog(QDialog):
         self._factory = client_factory
         self._nets: list[dict] = []
         self._busy = False
+        self._adding = False                                # a network is being saved (independent of a list refresh in flight)
         self._switched = False
         self._closing = False
 
@@ -95,12 +174,15 @@ class WifiDialog(QDialog):
         self.note.setWordWrap(True)
         self.refresh_btn = QPushButton("Scan")
         self.refresh_btn.setToolTip("Ask the Pi for a fresh radio scan (takes a few seconds)")
+        self.add_btn = QPushButton("Add network…")
+        self.add_btn.setToolTip("Add a network that is not in the list (hidden, or not in range now)")
         self.connect_btn = QPushButton("Switch to this network")
         self.connect_btn.setObjectName("primary")
         self.connect_btn.setEnabled(False)
         close = QPushButton("Close")
         row = QHBoxLayout()
         row.addWidget(self.refresh_btn)
+        row.addWidget(self.add_btn)
         row.addStretch(1)
         row.addWidget(self.connect_btn)
         row.addWidget(close)
@@ -113,6 +195,9 @@ class WifiDialog(QDialog):
         self.loaded.connect(self._on_loaded)
         self.load_failed.connect(self._on_failed)
         self.switched.connect(self._on_switched)
+        self.added.connect(self._on_added)
+        self.add_failed.connect(self._on_add_failed)
+        self.add_btn.clicked.connect(self.add_network)
         self.refresh_btn.clicked.connect(lambda: self.refresh(rescan=True))
         self.connect_btn.clicked.connect(self.switch_selected)
         self.table.itemSelectionChanged.connect(self._update_buttons)
@@ -127,6 +212,7 @@ class WifiDialog(QDialog):
         self._closing = False
         if self._switched:                                  # reopened after a switch: the old list is meaningless, read again
             self._switched, self._busy = False, False
+            self.add_btn.setEnabled(True)
         self.refresh(rescan=False)
         self._timer.start()
 
@@ -186,6 +272,7 @@ class WifiDialog(QDialog):
     def _on_failed(self, msg: str) -> None:
         self._busy = False
         self.refresh_btn.setEnabled(True)
+        self.add_btn.setEnabled(True)
         self.current.setText("Cannot read the Pi's networks")
         self.note.setText(msg)
 
@@ -214,6 +301,10 @@ class WifiDialog(QDialog):
             password, ok = QInputDialog.getText(self, "Wi-Fi password", f"Password for “{ssid}”:", QLineEdit.Password)
             if not ok:
                 return
+        self._start_switch(ssid, password)
+
+    def _start_switch(self, ssid: str, password: str) -> None:
+        """Ask for confirmation, then tell the Pi to join `ssid` (its connection to the camera drops)."""
         if QMessageBox.question(self, "Switch Wi-Fi",
                                 f"The Pi will leave “{self.current.text().replace('<b>', '').replace('</b>', '')}” and join “{ssid}”.\n\n"
                                 "The connection to the camera drops. Put the PC on the same network and connect again.\n"
@@ -222,6 +313,7 @@ class WifiDialog(QDialog):
             return
         self._busy = True
         self.connect_btn.setEnabled(False)
+        self.add_btn.setEnabled(False)
         self.note.setText(f"Asking the Pi to join “{ssid}”…")
 
         def work():
@@ -234,6 +326,46 @@ class WifiDialog(QDialog):
 
         threading.Thread(target=work, daemon=True).start()
 
+    # ---------------------------------------------------------------------------------------------- adding a network
+    def _ask_new_network(self) -> dict | None:
+        dlg = AddNetworkDialog(self)
+        return dlg.values() if dlg.exec() == QDialog.Accepted else None
+
+    def add_network(self) -> None:
+        if self._adding or self._switched:
+            return
+        v = self._ask_new_network()
+        if not v:
+            return
+        if v["switch"]:
+            self._start_switch(v["ssid"], v["password"])
+            return
+        self._adding = True
+        self.add_btn.setEnabled(False)
+        self.note.setText(f"Saving “{v['ssid']}” on the Pi…")
+
+        def work():
+            try:
+                res = self._factory().wifi_add(v["ssid"], v["password"], v["hidden"])
+            except Exception as ex:
+                self.add_failed.emit(str(ex))
+                return
+            self.added.emit(v["ssid"], bool(res.get("updated")))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_added(self, ssid: str, updated: bool) -> None:
+        self._adding = False
+        self.add_btn.setEnabled(True)
+        self.refresh(rescan=False)
+        self.note.setText(f"{'Updated' if updated else 'Saved'} “{ssid}”. The Pi will join it by itself whenever it is in range "
+                          "and no better saved network is available.")
+
+    def _on_add_failed(self, msg: str) -> None:
+        self._adding = False
+        self.add_btn.setEnabled(True)
+        self.note.setText(msg)
+
     def _on_switched(self, ssid: str) -> None:
         self.current.setText(f"Switching to <b>{ssid}</b>…")
         self.note.setText("The Pi is changing network. Connect the PC to the same network, wait about 20 seconds, then press "
@@ -243,3 +375,4 @@ class WifiDialog(QDialog):
         self.table.setRowCount(0)
         self._switched = self._busy = True                  # the list is stale until the user reopens the window
         self.refresh_btn.setEnabled(False)
+        self.add_btn.setEnabled(False)
