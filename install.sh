@@ -29,6 +29,8 @@ else
     "$PIP" install --progress-bar on "$HERE"
 fi
 "$PREFIX/venv/bin/python" -c "import cameradeck, PySide6.QtWidgets; print('   import check OK')"
+echo "   Bird detection (optional, about 15 MB): onnxruntime"
+"$PIP" install onnxruntime || echo "   onnxruntime could not be installed: everything else works, only the Bird watch card needs it (pip install onnxruntime)"
 
 echo "==> Launcher and icon"
 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/scalable/apps"

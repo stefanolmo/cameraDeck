@@ -91,6 +91,8 @@ class LiveView(QWidget):
         self.placeholder = "Live view off"
         self.click_to_focus = True
         self.focus_mark: tuple[float, float, float] | None = None    # (x, y, deadline) of the last touch-AF request
+        self.birds: list[tuple[float, float, float, float, float]] = []   # (x1, y1, x2, y2, score) of the birds in the latest analysed frame
+        self._birds_until = 0.0
         self.setCursor(Qt.CrossCursor)
 
     # ---------------------------------------------------------------------------------------------- data in
@@ -162,6 +164,14 @@ class LiveView(QWidget):
         self.update()
         QTimer.singleShot(int(seconds * 1000) + 60, self.update)
 
+    def set_birds(self, dets) -> None:
+        """Boxes of the birds the detector sees (list of Detection, [] to clear); they disappear by themselves after 1.2 s."""
+        self.birds = [(d.x1, d.y1, d.x2, d.y2, d.score) for d in dets]
+        self._birds_until = time.monotonic() + 1.2
+        self.update()
+        if dets:
+            QTimer.singleShot(1300, self.update)
+
     def set_click_to_focus(self, on: bool) -> None:
         self.click_to_focus = on
         self.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
@@ -187,6 +197,7 @@ class LiveView(QWidget):
                                                   s.height() / self.image.height() * self._peak_img.height()))
         self._paint_grid(p, v)
         self._paint_focus_mark(p)
+        self._paint_birds(p)
         self._paint_info(p, v)
 
     def _paint_grid(self, p: QPainter, v: QRectF) -> None:
@@ -205,6 +216,20 @@ class LiveView(QWidget):
             cx, cy = x0 + w / 2, y0 + h / 2
             p.drawLine(QPointF(cx - 24, cy), QPointF(cx + 24, cy))
             p.drawLine(QPointF(cx, cy - 24), QPointF(cx, cy + 24))
+
+    def _paint_birds(self, p: QPainter) -> None:
+        if not self.birds or time.monotonic() > self._birds_until:
+            return
+        p.save()
+        p.setPen(QPen(QColor("#34d399"), 2))
+        p.setBrush(Qt.NoBrush)
+        for x1, y1, x2, y2, score in self.birds:
+            a, b = self.image_to_widget(x1, y1), self.image_to_widget(x2, y2)
+            if a is None or b is None:
+                continue
+            p.drawRect(QRectF(a, b))
+            p.drawText(QPointF(a.x() + 4, a.y() + 15), f"bird {score * 100:.0f}%")
+        p.restore()
 
     def _paint_focus_mark(self, p: QPainter) -> None:
         if self.focus_mark is None:

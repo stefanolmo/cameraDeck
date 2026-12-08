@@ -76,6 +76,20 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] Carico sul Pi 3A+ con 1 e con 2 browser aperti (CPU, `top`)
 - [ ] Peaking e istogramma nel browser: velocità su un telefono vero (calcolo in JavaScript a 640 px)
 
+## Riconoscimento uccelli (app desktop)
+- [ ] `pip install onnxruntime` e "Download detection model" funzionano sul tuo PC; il riquadro verde compare sugli uccelli nel live view (anche solo inquadrando una foto o uno schermo)
+- [ ] Con uccelli veri a distanza reale: quanto piccolo può essere perché lo riconosca (regola "Minimum size")? Falsi allarmi (foglie, rami, ombre)?
+- [ ] Velocità: la finestra resta fluida con il rilevamento acceso (6 analisi al secondo); CPU del PC
+- [ ] "Camera decides": la Z50II, con AF-area **Auto-area** e rilevamento soggetto **Animali** (menu della camera), mette a fuoco sull'occhio quando ricevere `autofocusdrive` da remoto? **Non so se il comando PTP usa il rilevamento soggetto**
+- [ ] "Centre of the bird": il punto AF cade sull'uccello (la mappatura è la stessa del click-AF, griglia 6000x4000)
+- [ ] "Upper part of the box": stima grossolana, inaffidabile per un uccello di profilo (la testa è a un'estremità): confermare se serve o toglierla
+- [ ] Sequenza allarme, fuoco, scatto: tempi reali, e se la messa a fuoco ha finito prima dello scatto
+- [ ] Scatti multipli (1-10): la camera li regge senza errori
+- [ ] L'immagine di rilevamento ha data e ora leggibili ed è salvata anche con "Download pictures" spento; cartella e nomi `bird_AAAAMMGG_HHMMSS_mmm.jpg`
+- [ ] Il suono si sente sul tuo PC (prova col pulsante Test); con il tuo file WAV
+- [ ] "Pause after a bird": un uccello fermo sul ramo non fa scattare di continuo
+- [ ] Riconoscimento di un uccello nelle immagini di prova (`tests/data/`): il pettirosso della chat è da aggiungere come file
+
 ## Limiti noti (non risolvibili con questa libreria)
 - Wi-Fi diretto camera-PC (PTP/IP): la Z50II espone solo il trasferimento file, niente scatto né live view. La via wireless è il Pi.
 - `focusmode` (AF-S/AF-C) è in sola lettura via PTP: si imposta sulla camera.

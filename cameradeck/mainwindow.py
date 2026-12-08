@@ -12,7 +12,10 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
                                QVBoxLayout, QWidget)
 
 from . import __version__
+from . import sound
 from .backend import CameraInfo, Setting, parse_shutter
+from .birds import YoloxDetector, default_model_path, focus_point
+from .birdwatch import BirdConfig, BirdWatcher, ModelDownloader, save_detection
 from .controller import CameraController
 from .liveview import GRIDS, LiveView
 from .theme import icon
@@ -23,12 +26,18 @@ APP_NAME = "Camera Deck"
 SOURCES = [("Simulator", "sim"), ("USB cable", "usb"), ("Raspberry Pi bridge", "bridge"), ("Wi-Fi (PTP/IP)", "wifi")]
 DEFAULT_ADDRESS = "192.168.1.1"       # the camera's own access point
 DEFAULT_BRIDGE = "raspberrypi.local:8080"
+BIRD_FOCUS = [("Do not focus", "off"), ("Camera decides (its bird / eye detection)", "camera"),
+              ("Centre of the bird", "center"), ("Upper part of the box (rough guess)", "head")]
 ROWS = [("shutter", "Shutter"), ("aperture", "Aperture"), ("iso", "ISO"), ("expcomp", "Exp. comp."),
         ("wb", "White balance"), ("quality", "Quality"), ("focusmode", "Focus mode"), ("program", "Mode")]
 
 
 def default_save_dir() -> str:
     return os.path.join(os.path.expanduser("~"), "Pictures", "CameraDeck")
+
+
+def default_bird_dir() -> str:
+    return os.path.join(default_save_dir(), "Birds")
 
 
 def _tool_button(ic: QIcon, tip: str) -> QToolButton:
@@ -57,6 +66,9 @@ class MainWindow(QMainWindow):
         self._self_timer = QTimer(self, interval=1000)
         self._self_timer.timeout.connect(self._self_timer_tick)
         self._sim_factory = None                      # tests can inject a custom simulator here
+        self._bird_factory = None                     # tests can inject a fake bird detector here
+        self.bird_count = 0
+        self.birds = BirdWatcher(lambda: self._bird_factory() if self._bird_factory else self._make_detector(), self)
         self._src: str | None = None                  # source currently shown in the toolbar
         self._addr = {"wifi": DEFAULT_ADDRESS, "bridge": DEFAULT_BRIDGE}   # last address typed for each source
 
@@ -147,6 +159,7 @@ class MainWindow(QMainWindow):
         cl.addWidget(self._card_liveview())
         cl.addWidget(self._card_timelapse())
         cl.addWidget(self._card_bracket())
+        cl.addWidget(self._card_birds())
         cl.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -293,6 +306,99 @@ class MainWindow(QMainWindow):
         c.body.addWidget(self.br_btn)
         return c
 
+    def _card_birds(self) -> Card:
+        c = Card("Bird watch")
+        self.bird_chk = QCheckBox("Watch for birds in the live view")
+        self.bird_chk.setToolTip("Needs the live view. A detector on this computer looks for birds about 6 times a second.")
+        c.body.addWidget(self.bird_chk)
+        self.bird_status = QLabel("Off")
+        self.bird_status.setObjectName("muted")
+        self.bird_status.setWordWrap(True)
+        c.body.addWidget(self.bird_status)
+        self.bird_model_btn = QPushButton(" Download detection model (3.6 MB)")
+        self.bird_model_btn.setVisible(False)
+        self.bird_model_btn.setIcon(icon("save"))
+        c.body.addWidget(self.bird_model_btn)
+
+        def row(label, widget):
+            r = QHBoxLayout()
+            r.addWidget(QLabel(label))
+            r.addStretch(1)
+            r.addWidget(widget)
+            c.body.addLayout(r)
+        self.bird_conf = QSpinBox()
+        self.bird_conf.setRange(20, 95)
+        self.bird_conf.setValue(40)
+        self.bird_conf.setSuffix(" %")
+        self.bird_conf.setToolTip("Minimum certainty of the detector. Lower = more birds found, more false alarms.")
+        row("Minimum certainty", self.bird_conf)
+        self.bird_area = QDoubleSpinBox()
+        self.bird_area.setRange(0.1, 60.0)
+        self.bird_area.setValue(0.5)
+        self.bird_area.setDecimals(1)
+        self.bird_area.setSuffix(" % of frame")
+        self.bird_area.setToolTip("Ignore birds smaller than this share of the picture (far away, or a speck).")
+        row("Minimum size", self.bird_area)
+        self.bird_confirm = QSpinBox()
+        self.bird_confirm.setRange(1, 6)
+        self.bird_confirm.setValue(2)
+        self.bird_confirm.setSuffix(" frames")
+        self.bird_confirm.setToolTip("A bird must be seen in this many consecutive analysed frames before anything happens.")
+        row("Confirm after", self.bird_confirm)
+        self.bird_cool = QSpinBox()
+        self.bird_cool.setRange(2, 600)
+        self.bird_cool.setValue(20)
+        self.bird_cool.setSuffix(" s")
+        self.bird_cool.setToolTip("Pause after a detection, so one bird sitting there does not fire again and again.")
+        row("Pause after a bird", self.bird_cool)
+
+        self.bird_sound_chk = QCheckBox("Sound alarm")
+        self.bird_sound_chk.setChecked(True)
+        self.bird_sound_test = QPushButton("Test")
+        self.bird_sound_test.setFixedWidth(60)
+        self.bird_sound_file_btn = _tool_button(icon("folder"), "Choose your own sound file (WAV); empty = built-in alarm")
+        r = QHBoxLayout()
+        r.addWidget(self.bird_sound_chk)
+        r.addStretch(1)
+        r.addWidget(self.bird_sound_file_btn)
+        r.addWidget(self.bird_sound_test)
+        c.body.addLayout(r)
+        self.bird_sound_file = ""
+        self.bird_focus = QComboBox()
+        for label, data in BIRD_FOCUS:
+            self.bird_focus.addItem(label, data)
+        self.bird_focus.setCurrentIndex(1)
+        self.bird_focus.setToolTip(
+            "Camera decides: the camera focuses by itself, on the bird's eye if its subject detection is on "
+            "(Z50II menu: AF-area mode = Auto-area, Subject detection = Animals).\n"
+            "Centre / Upper part: this program aims the AF point at the detected box. The detector finds birds, "
+            "not eyes, and cannot tell which end is the head: use these only if the camera's own detection is not available.")
+        c.body.addWidget(QLabel("Focus on the bird"))
+        c.body.addWidget(self.bird_focus)
+        self.bird_shoot_chk = QCheckBox("Take a picture")
+        self.bird_shoot_chk.setChecked(True)
+        self.bird_shots = QSpinBox()
+        self.bird_shots.setRange(1, 10)
+        self.bird_shots.setSuffix(" shot(s)")
+        r = QHBoxLayout()
+        r.addWidget(self.bird_shoot_chk)
+        r.addStretch(1)
+        r.addWidget(self.bird_shots)
+        c.body.addLayout(r)
+        self.bird_dir_label = QLabel("")
+        self.bird_dir_label.setObjectName("muted")
+        self.bird_dir_label.setWordWrap(True)
+        self.bird_dir_btn = QPushButton(" Detection pictures folder…")
+        self.bird_dir_btn.setIcon(icon("folder"))
+        self.bird_dir_btn.setToolTip("Every detection is saved here as a JPEG with date and time, whatever the settings for the camera's pictures")
+        self.bird_box_chk = QCheckBox("Draw the bird's box on the detection pictures")
+        self.bird_box_chk.setChecked(True)
+        c.body.addWidget(self.bird_dir_btn)
+        c.body.addWidget(self.bird_dir_label)
+        c.body.addWidget(self.bird_box_chk)
+        self.bird_dir = default_bird_dir()
+        return c
+
     def _build_shortcuts(self) -> None:
         def act(text, keys, fn):
             a = QAction(text, self)
@@ -337,6 +443,17 @@ class MainWindow(QMainWindow):
         self.tl.finished.connect(self._on_tl_finished)
         self.tl_interval.valueChanged.connect(self._update_tl_hint)
         self.br_btn.clicked.connect(self.shoot_bracket)
+        self.bird_chk.toggled.connect(self._toggle_birds)
+        self.bird_model_btn.clicked.connect(self._download_bird_model)
+        self.bird_sound_test.clicked.connect(lambda: sound.play(self.bird_sound_file))
+        self.bird_sound_file_btn.clicked.connect(self._choose_bird_sound)
+        self.bird_dir_btn.clicked.connect(self._choose_bird_dir)
+        for w in (self.bird_conf, self.bird_area, self.bird_confirm, self.bird_cool):
+            w.valueChanged.connect(lambda _=None: self._apply_bird_cfg())
+        self.birds.detections.connect(self.view.set_birds)
+        self.birds.triggered.connect(self._on_bird)
+        self.birds.error.connect(self._on_bird_error)
+        self.birds.status.connect(self.bird_status.setText)
 
     # ================================================================================================ preferences
     def _load_prefs(self) -> None:
@@ -351,6 +468,19 @@ class MainWindow(QMainWindow):
         self.download_chk.setChecked(str(q.value("download", "true")).lower() == "true")
         self.grid_combo.setCurrentIndex(int(q.value("grid", 1)))
         self._set_dir_label()
+        self.bird_conf.setValue(int(q.value("bird_conf", 40)))
+        self.bird_area.setValue(float(q.value("bird_area", 0.5)))
+        self.bird_confirm.setValue(int(q.value("bird_confirm", 2)))
+        self.bird_cool.setValue(int(q.value("bird_cool", 20)))
+        self.bird_sound_chk.setChecked(str(q.value("bird_sound", "true")).lower() == "true")
+        self.bird_sound_file = str(q.value("bird_sound_file", ""))
+        self.bird_focus.setCurrentIndex(max(0, self.bird_focus.findData(q.value("bird_focus", "camera"))))
+        self.bird_shoot_chk.setChecked(str(q.value("bird_shoot", "true")).lower() == "true")
+        self.bird_shots.setValue(int(q.value("bird_shots", 1)))
+        self.bird_box_chk.setChecked(str(q.value("bird_box", "true")).lower() == "true")
+        self.bird_dir = str(q.value("bird_dir", default_bird_dir()))
+        self._set_bird_dir_label()
+        self.bird_model_btn.setVisible(not self._model_ready())
 
     def _save_prefs(self) -> None:
         q = self.qs
@@ -363,6 +493,17 @@ class MainWindow(QMainWindow):
         q.setValue("save_dir", self.save_dir)
         q.setValue("download", self.download_chk.isChecked())
         q.setValue("grid", self.grid_combo.currentIndex())
+        q.setValue("bird_conf", self.bird_conf.value())
+        q.setValue("bird_area", self.bird_area.value())
+        q.setValue("bird_confirm", self.bird_confirm.value())
+        q.setValue("bird_cool", self.bird_cool.value())
+        q.setValue("bird_sound", self.bird_sound_chk.isChecked())
+        q.setValue("bird_sound_file", self.bird_sound_file)
+        q.setValue("bird_focus", self.bird_focus.currentData())
+        q.setValue("bird_shoot", self.bird_shoot_chk.isChecked())
+        q.setValue("bird_shots", self.bird_shots.value())
+        q.setValue("bird_box", self.bird_box_chk.isChecked())
+        q.setValue("bird_dir", self.bird_dir)
 
     # ================================================================================================ connection
     def _on_source_changed(self) -> None:
@@ -431,6 +572,7 @@ class MainWindow(QMainWindow):
         self._refresh_ui()
 
     def _on_disconnected(self, reason: str) -> None:
+        self.bird_chk.setChecked(False)
         self.connecting = False
         self.shooting = False
         self.tl.stop()
@@ -485,6 +627,7 @@ class MainWindow(QMainWindow):
     def _on_frame(self, img: QImage) -> None:
         if self.live_btn.isChecked():
             self.view.set_frame(img)
+            self.birds.submit(img)
 
     def _on_busy(self, b: bool) -> None:
         self.shooting = b
@@ -574,6 +717,8 @@ class MainWindow(QMainWindow):
 
     def _toggle_live(self, on: bool) -> None:
         self.cam.set_live_view(on)
+        if not on:
+            self.bird_chk.setChecked(False)               # no frames, nothing to watch
         self.live_btn.setText(" Stop live view" if on else " Start live view")
         if on:
             self.view.placeholder = "Waiting for the first frame…"
@@ -583,6 +728,125 @@ class MainWindow(QMainWindow):
             self.view.clear()
         if self.connected and not self.shooting:
             self.badge.set_state(self._idle_state())
+
+    # ================================================================================================ bird watch
+    def _make_detector(self):
+        return YoloxDetector()                          # runs in the worker thread: must not touch widgets (conf comes with each call)
+
+    def _bird_cfg(self) -> BirdConfig:
+        return BirdConfig(conf=self.bird_conf.value() / 100, min_area=self.bird_area.value() / 100, confirm=self.bird_confirm.value(),
+                          cooldown=float(self.bird_cool.value()), sound=self.bird_sound_chk.isChecked(), sound_file=self.bird_sound_file,
+                          focus=self.bird_focus.currentData(), shoot=self.bird_shoot_chk.isChecked(), shots=self.bird_shots.value(),
+                          folder=self.bird_dir, draw_boxes=self.bird_box_chk.isChecked())
+
+    def _apply_bird_cfg(self) -> None:
+        self.birds.configure(self._bird_cfg())
+
+    def _set_bird_dir_label(self) -> None:
+        self.bird_dir_label.setText(f"Detection pictures: {self.bird_dir}")
+
+    def _choose_bird_dir(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Folder for the bird detection pictures", self.bird_dir)
+        if d:
+            self.bird_dir = d
+            self._set_bird_dir_label()
+
+    def _choose_bird_sound(self) -> None:
+        f, _ = QFileDialog.getOpenFileName(self, "Alarm sound (WAV)", os.path.dirname(self.bird_sound_file) or os.path.expanduser("~"),
+                                           "Sound files (*.wav *.ogg *.mp3 *.flac);;All files (*)")
+        self.bird_sound_file = f                      # cancelling keeps the previous choice only if one was set
+        if f:
+            self.console.append(f"alarm sound: {f}", "info")
+
+    def _model_ready(self) -> bool:
+        return self._bird_factory is not None or os.path.isfile(default_model_path())
+
+    def _toggle_birds(self, on: bool) -> None:
+        if not on:
+            self.birds.stop()
+            self.bird_status.setText("Off")
+            self.view.set_birds([])
+            return
+        if not self.connected:
+            self._bird_refuse("Connect the camera first.")
+            return
+        if self._bird_factory is None:
+            import importlib.util
+            if importlib.util.find_spec("onnxruntime") is None:
+                self._bird_refuse("The bird detector needs onnxruntime:  pip install onnxruntime  (in the Camera Deck environment).")
+                return
+        if not self._model_ready():
+            self.bird_model_btn.setVisible(True)
+            self._bird_refuse("The detection model is not installed yet: press “Download detection model”.")
+            return
+        if not self.live_btn.isChecked():
+            self.live_btn.setChecked(True)             # detection works on live view frames
+        self._apply_bird_cfg()
+        self.bird_status.setText("Starting the detector…")
+        self.birds.start()
+
+    def _bird_refuse(self, why: str) -> None:
+        self.bird_chk.blockSignals(True)
+        self.bird_chk.setChecked(False)
+        self.bird_chk.blockSignals(False)
+        self.bird_status.setText(why)
+        self.console.append(why, "error")
+
+    def _on_bird_error(self, msg: str) -> None:
+        self.bird_chk.blockSignals(True)
+        self.bird_chk.setChecked(False)
+        self.bird_chk.blockSignals(False)
+        self.birds.stop()
+        self.bird_status.setText(msg)
+        self.console.append(msg, "error")
+
+    def _download_bird_model(self) -> None:
+        self.bird_model_btn.setEnabled(False)
+        self._model_dl = ModelDownloader(self)
+        self._model_dl.progress.connect(lambda a, t: self.bird_status.setText(f"Downloading the model… {100 * a // max(1, t)} %"))
+        self._model_dl.done.connect(self._model_downloaded)
+        self._model_dl.failed.connect(self._model_download_failed)
+        self.bird_status.setText("Downloading the model…")
+        self._model_dl.start()
+
+    def _model_downloaded(self, path: str) -> None:
+        self.bird_model_btn.setEnabled(True)
+        self.bird_model_btn.setVisible(False)
+        self.bird_status.setText("Model installed. Switch “Watch for birds” on.")
+        self.console.append(f"bird detection model installed: {path}", "info")
+
+    def _model_download_failed(self, msg: str) -> None:
+        self.bird_model_btn.setEnabled(True)
+        self.bird_status.setText(msg)
+        self.console.append(msg, "error")
+
+    def _on_bird(self, frame: QImage, det, when) -> None:
+        """A bird was confirmed: save the stamped picture (always), then alarm, focus and shoot as configured."""
+        cfg = self._bird_cfg()
+        self.bird_count += 1
+        try:
+            path = save_detection(cfg.folder or default_bird_dir(), frame, [det], when, cfg.draw_boxes)
+            self.console.append(f"bird detected ({det.score * 100:.0f} %): {path}", "info")
+        except OSError as e:
+            self.console.append(f"cannot save the detection picture: {e}", "error")
+        self.bird_status.setText(f"Last bird {when:%H:%M:%S} ({det.score * 100:.0f} %) — {self.bird_count} so far")
+        if cfg.sound:
+            sound.play(cfg.sound_file)
+        if not self.connected:
+            return
+        if self.shooting or self._self_timer.isActive():
+            self.console.append("bird detected while the camera was busy: focus / picture skipped", "msg")
+            return
+        if cfg.focus != "off":
+            pt = focus_point(det, cfg.focus)
+            if pt is None:
+                self.cam.autofocus()
+            else:
+                self.view.mark_focus(*pt)
+                self.cam.focus_at(*pt)
+        if cfg.shoot:
+            for _ in range(cfg.shots):
+                self.cam.capture(self._dest())            # the camera's own saving rules (download or card) apply here
 
     def choose_dir(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Destination folder", self.save_dir)
@@ -670,6 +934,7 @@ class MainWindow(QMainWindow):
     # ================================================================================================ lifecycle
     def closeEvent(self, ev) -> None:
         self._closing = True
+        self.birds.stop()
         self._save_prefs()
         self.tl.stop()
         if self.cam.is_connected:

@@ -13,6 +13,7 @@ dependencies = ["PySide6-Essentials>=6.5", "numpy>=1.24"]
 
 [project.optional-dependencies]
 camera = ["gphoto2>=2.5"]
+birds = ["onnxruntime>=1.16"]
 dev = ["pytest>=7"]
 
 [project.scripts]
