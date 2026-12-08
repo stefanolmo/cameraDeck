@@ -49,7 +49,15 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] Il pulsante in barra apre la finestra con le reti visibili e la potenza del segnale
 - [ ] Cambio verso una rete già nota e verso una nuova con password
 - [ ] Il Pi esce davvero dalla rete corrente e il PC lo ritrova dopo essersi spostato sulla stessa rete
-- [ ] Il permesso di `nmcli` per l'utente del servizio (gruppo `netdev`) è sufficiente per cambiare rete dal bridge
+- [ ] Il permesso di `nmcli` per l'utente del servizio è sufficiente per cambiare rete dal bridge. L'installer aggiunge `/etc/sudoers.d/cameradeck-nmcli` (solo `nmcli`, validato con `visudo`): controllare che il file esista (`sudo ls -l /etc/sudoers.d/cameradeck-nmcli`) e che il cambio funzioni davvero. Se polkit non basta e `sudo -n` fallisce, l'errore di `nmcli` compare nella finestra
+- [ ] Cambio verso una rete **salvata** fuori portata: l'app mostra l'errore e il Pi torna alla rete precedente
+- [ ] Password sbagliata su rete nuova: il profilo errato viene cancellato (`nmcli connection show`) e il Pi torna alla rete di prima
+- [ ] Se il cambio lascia il Pi senza rete per più di 45 s, compare `CameraDeck-Setup` (rete di sicurezza)
+- [ ] La scansione manuale ("Scan") non rovina il live view (la scheda radio è una sola; si aspetta qualche scatto di latenza)
+- [ ] I valori di segnale in percentuale sono plausibili rispetto all'app del telefono (barre verde ≥ 60, ambra ≥ 35, rosso sotto)
+- [ ] La finestra si aggiorna da sola ogni 10 s senza bloccare l'interfaccia; "out of range" per le reti salvate non visibili
+- [ ] Rischio noto: la password della rete nuova viaggia in HTTP semplice sulla rete locale (protetta solo dal token)
+- [ ] Rete nascosta (SSID non in elenco): digitata a mano non è prevista dalla finestra, solo dalla pagina `CameraDeck-Setup`: decidere se serve
 
 ## Limiti noti (non risolvibili con questa libreria)
 - Wi-Fi diretto camera-PC (PTP/IP): la Z50II espone solo il trasferimento file, niente scatto né live view. La via wireless è il Pi.
