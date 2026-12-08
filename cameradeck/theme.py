@@ -103,6 +103,27 @@ QMenu::item {{ padding: 6px 22px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {ACCENT_DIM}; }}
 QSplitter::handle {{ background: {BG}; }}
 QMessageBox {{ background: {CARD}; }}
+QFrame#sidebar {{ background: {PANEL}; border: none; border-right: 1px solid {BORDER}; }}
+QFrame#sidebar QToolButton {{ background: transparent; }}
+QToolButton#nav {{ background: transparent; border: none; border-left: 3px solid transparent; border-radius: 10px; color: {MUTED}; padding: 8px 2px; font-size: 11px; }}
+QToolButton#nav:hover {{ background: #18212b; color: {TEXT}; border-color: transparent; }}
+QToolButton#nav:checked {{ background: {CARD}; border-left: 3px solid {ACCENT}; color: {ACCENT}; }}
+QToolButton#nav:disabled {{ background: transparent; color: #4d5866; border-left: 3px solid transparent; }}
+QFrame#inspector {{ background: {BG}; border: none; border-left: 1px solid {BORDER}; }}
+QLabel#pageTitle {{ font-size: 19px; font-weight: 700; background: transparent; }}
+QFrame#controlBar {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 12px; }}
+QFrame#controlBar QLabel {{ background: transparent; }}
+QFrame#lcd {{ background: #0b0f14; border: 1px solid {BORDER}; border-radius: 8px; }}
+QFrame#lcd QLabel {{ background: transparent; }}
+QLabel#lcdCap {{ color: {MUTED}; font-size: 10px; letter-spacing: 1px; }}
+QLabel#lcdVal {{ font-family: {MONO}; font-size: 22px; font-weight: 600; }}
+QLabel#errorBar {{ background: #2a1517; border: 1px solid #8f3038; border-radius: 8px; padding: 8px 12px; color: #fecaca; font-family: {MONO}; font-size: 12px; }}
+QFrame#emptyCard {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 12px; }}
+QFrame#emptyCard QLabel {{ background: transparent; }}
+QLabel#emptyTitle {{ font-size: 18px; font-weight: 600; background: transparent; }}
+QListWidget#birdList::item {{ padding: 5px 6px; }}
+QSpinBox#vb, QDoubleSpinBox#vb {{ padding-right: 8px; }}
+QSpinBox#vb::up-button, QSpinBox#vb::down-button, QDoubleSpinBox#vb::up-button, QDoubleSpinBox#vb::down-button {{ width: 0px; height: 0px; border: none; }}
 """
 
 
@@ -160,12 +181,21 @@ def _wifi(p, c):
     p.drawArc(QRectF(4, 11, 16, 16), 45 * 16, 90 * 16)
     p.drawArc(QRectF(0, 7, 24, 24), 45 * 16, 90 * 16)
     p.drawPoint(QPointF(12, 19.5))
+def _sliders(p, c): _poly(p, [(4, 7), (14, 7)]); _poly(p, [(18, 7), (20, 7)]); _poly(p, [(4, 17), (6, 17)]); _poly(p, [(10, 17), (20, 17)]); _poly(p, [(14, 5), (14, 9)]); _poly(p, [(8, 15), (8, 19)])
+def _bird(p, c):
+    path = QPainterPath(QPointF(3, 14))
+    path.cubicTo(7, 14, 9, 11, 11, 7)
+    path.cubicTo(13, 8, 14, 10, 14, 12)
+    path.cubicTo(17, 12, 19, 11, 21, 9)
+    path.cubicTo(20, 15, 16, 19, 10, 19)
+    path.cubicTo(7, 19, 5, 17, 3, 14)
+    p.drawPath(path)
 def _minus(p, c): _poly(p, [(6, 12), (18, 12)])
 def _plus(p, c): _poly(p, [(6, 12), (18, 12)]); _poly(p, [(12, 6), (12, 18)])
 
 
 _FUNCS = {n[1:]: f for n, f in globals().items() if n.startswith("_") and callable(f) and n[1:] in (
-    "play stop shutter camera eye target clock folder plug grid layers fit save reload minus plus wifi").split()}
+    "play stop shutter camera eye target clock folder plug grid layers fit save reload minus plus wifi sliders bird").split()}
 
 
 def icon(name: str, color: str = TEXT) -> QIcon:

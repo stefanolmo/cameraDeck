@@ -6,10 +6,10 @@ import os
 
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QImage, QKeySequence, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-                               QScrollArea, QSizePolicy, QSpinBox, QSplitter, QTabWidget, QToolBar, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+                               QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QStackedWidget,
+                               QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from . import __version__
 from . import sound
@@ -21,12 +21,15 @@ from .controller import CameraController
 from .liveview import GRIDS, LiveView
 from .theme import icon
 from .timelapse import Intervalometer
-from .widgets import Card, Console, SettingRow, StateBadge
+from .widgets import Card, Console, EmptyState, LcdPanel, SettingRow, StateBadge, SwitchCheckBox
 
 APP_NAME = "Camera Deck"
 SOURCES = [("Simulator", "sim"), ("USB cable", "usb"), ("Raspberry Pi bridge", "bridge"), ("Wi-Fi (PTP/IP)", "wifi")]
 DEFAULT_ADDRESS = "192.168.1.1"       # the camera's own access point
 DEFAULT_BRIDGE = "raspberrypi.local:8080"
+NAV = [("capture", "Capture", "camera"), ("exposure", "Exposure", "sliders"), ("timelapse", "Timelapse", "clock"),
+       ("bracket", "Bracketing", "layers"), ("birds", "Birds", "bird")]          # sidebar: one page of controls each
+NEEDS_CAMERA = ("exposure", "timelapse", "bracket", "birds")
 BIRD_FOCUS = [("Do not focus", "off"), ("Camera decides (its bird / eye detection)", "camera"),
               ("Centre of the bird", "center"), ("Upper part of the box (rough guess)", "head")]
 ROWS = [("shutter", "Shutter"), ("aperture", "Aperture"), ("iso", "ISO"), ("expcomp", "Exp. comp."),
@@ -69,6 +72,8 @@ class MainWindow(QMainWindow):
         self._sim_factory = None                      # tests can inject a custom simulator here
         self._bird_factory = None                     # tests can inject a fake bird detector here
         self.bird_count = 0
+        self._last_reason = ""                        # why the last connection attempt failed (shown in place of the live view)
+        self._empty_key = None
         self.sleep_guard = SleepGuard()               # keeps the computer awake while the bird watch is on
         self.birds = BirdWatcher(lambda: self._bird_factory() if self._bird_factory else self._make_detector(), self)
         self._src: str | None = None                  # source currently shown in the toolbar
@@ -129,11 +134,21 @@ class MainWindow(QMainWindow):
             tb.addWidget(QLabel(" "))
 
     def _build_central(self) -> None:
-        # ---- left: live view above shots / console
+        # ---- centre: live view (or the "not connected" panel), its toggles, shots / console, shutter bar
         self.view = LiveView()
+        self.empty = EmptyState()
+        self.empty.retry.connect(self.toggle_connection)
+        self.view_stack = QStackedWidget()
+        self.view_stack.addWidget(self.view)
+        self.view_stack.addWidget(self.empty)
+        self.view_stack.setCurrentWidget(self.empty)
+        self.error_bar = QLabel("")
+        self.error_bar.setObjectName("errorBar")
+        self.error_bar.setWordWrap(True)
+        self.error_bar.setVisible(False)
         self.shot_list = QListWidget()
         self.shot_list.setViewMode(QListWidget.IconMode)
-        self.shot_list.setIconSize(QSize(150, 100))
+        self.shot_list.setIconSize(QSize(120, 80))
         self.shot_list.setResizeMode(QListWidget.Adjust)
         self.shot_list.setMovement(QListWidget.Static)
         self.shot_list.setWrapping(False)
@@ -144,63 +159,146 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.shot_list, "Shots")
         self.tabs.addTab(self.console, "Console")
-        left = QSplitter(Qt.Vertical)
-        left.addWidget(self.view)
-        left.addWidget(self.tabs)
-        left.setStretchFactor(0, 5)
-        left.setStretchFactor(1, 1)
-        left.setSizes([640, 170])
+        self.tabs.setMinimumHeight(150)
+        self.tabs.setMaximumHeight(190)
 
-        # ---- right: control cards
-        col = QWidget()
-        cl = QVBoxLayout(col)
-        cl.setContentsMargins(8, 8, 8, 8)
-        cl.setSpacing(12)
-        cl.addWidget(self._card_capture())
-        cl.addWidget(self._card_exposure())
-        cl.addWidget(self._card_liveview())
-        cl.addWidget(self._card_timelapse())
-        cl.addWidget(self._card_bracket())
-        cl.addWidget(self._card_birds())
-        cl.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.NoFrame)
-        scroll.setWidget(col)
-        scroll.setMinimumWidth(400)
-        scroll.setMaximumWidth(440)
+        centre = QWidget()
+        cl = QVBoxLayout(centre)
+        cl.setContentsMargins(12, 12, 12, 12)
+        cl.setSpacing(10)
+        cl.addWidget(self.view_stack, 1)
+        cl.addLayout(self._view_controls())
+        cl.addWidget(self.error_bar)
+        cl.addWidget(self.tabs)
+        cl.addWidget(self._control_bar())
 
-        split = QSplitter(Qt.Horizontal)
-        split.addWidget(left)
-        split.addWidget(scroll)
-        split.setStretchFactor(0, 1)
-        split.setStretchFactor(1, 0)
-        self.setCentralWidget(split)
+        # ---- left: one button per function; right: the controls of the chosen one
+        side = QFrame()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(84)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(8, 10, 8, 10)
+        sl.setSpacing(4)
+        self.nav: dict[str, QToolButton] = {}
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        for i, (key, label, ic) in enumerate(NAV):
+            b = QToolButton()
+            b.setObjectName("nav")
+            b.setText(label)
+            b.setIcon(icon(ic))
+            b.setIconSize(QSize(22, 22))
+            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            b.setCheckable(True)
+            b.setFixedSize(68, 62)
+            self.nav_group.addButton(b, i)
+            self.nav[key] = b
+            sl.addWidget(b)
+        sl.addStretch(1)
 
-    def _card_capture(self) -> Card:
-        c = Card("Capture")
-        self.shoot_btn = QPushButton(" SHOOT")
-        self.shoot_btn.setObjectName("primary")
-        self.shoot_btn.setIcon(icon("shutter", "#04211d"))
-        self.shoot_btn.setMinimumHeight(52)
-        self.shoot_btn.setStyleSheet("font-size: 17px;")
-        self.shoot_btn.setToolTip("Take a picture (Space)")
-        self.af_btn = QPushButton(" Autofocus")
-        self.af_btn.setIcon(icon("target"))
-        self.af_btn.setMinimumHeight(52)
-        self.af_btn.setToolTip("Autofocus (F)")
+        self.inspector = QStackedWidget()
+        self.inspector.addWidget(self._page("Capture", [self._card_capture()]))
+        self.inspector.addWidget(self._page("Exposure", [self._card_exposure()]))
+        self.inspector.addWidget(self._page("Timelapse", [self._card_timelapse()]))
+        self.inspector.addWidget(self._page("Bracketing", [self._card_bracket()]))
+        self.inspector.addWidget(self._page_birds())
+        panel = QFrame()
+        panel.setObjectName("inspector")
+        panel.setFixedWidth(420)
+        pl = QVBoxLayout(panel)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.addWidget(self.inspector)
+        self.nav_group.idClicked.connect(self.inspector.setCurrentIndex)
+        self.nav["capture"].setChecked(True)
+
+        root = QWidget()
+        hl = QHBoxLayout(root)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(0)
+        hl.addWidget(side)
+        hl.addWidget(centre, 1)
+        hl.addWidget(panel)
+        self.setCentralWidget(root)
+
+    def _page(self, title: str, widgets: list) -> QScrollArea:
+        """One page of the right-hand panel: a title and its cards, scrolling if the window is short."""
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(12)
+        t = QLabel(title)
+        t.setObjectName("pageTitle")
+        lay.addWidget(t)
+        for w in widgets:
+            lay.addWidget(w)
+        lay.addStretch(1)
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QScrollArea.NoFrame)
+        sa.setWidget(body)
+        return sa
+
+    def _view_controls(self) -> QHBoxLayout:
+        """The strip under the live view: live on/off, grid and the overlays."""
         row = QHBoxLayout()
-        row.addWidget(self.shoot_btn, 2)
-        row.addWidget(self.af_btn, 1)
-        c.body.addLayout(row)
-        r2 = QHBoxLayout()
-        r2.addWidget(QLabel("Self-timer"))
+        row.setSpacing(14)
+        self.live_btn = QPushButton(" Start live view")
+        self.live_btn.setIcon(icon("eye"))
+        self.live_btn.setCheckable(True)
+        self.live_btn.setToolTip("Live view on/off (L)")
+        self.grid_combo = QComboBox()
+        self.grid_combo.addItems(GRIDS)
+        self.grid_combo.setCurrentIndex(1)
+        self.grid_combo.setToolTip("Composition grid (G)")
+        self.hist_chk = QCheckBox("Histogram")
+        self.hist_chk.setChecked(True)
+        self.peak_chk = QCheckBox("Focus peaking")
+        self.peak_chk.setToolTip("Red = sharp edges (steep and contrasty, not just contrasty)")
+        self.clip_chk = QCheckBox("Clipping")
+        self.clip_chk.setChecked(True)
+        self.clip_chk.setToolTip("Warn about blown highlights and crushed blacks")
+        self.focus_chk = QCheckBox("Click to focus")
+        self.focus_chk.setChecked(True)
+        self.focus_chk.setToolTip("Touch autofocus: click where the camera should focus (live view must be on). Drag = pan when zoomed")
+        fit = _tool_button(icon("fit"), "Reset zoom (double-click on the image). Mouse wheel = zoom, drag = pan")
+        fit.clicked.connect(self.view.reset_zoom)
+        for w in (self.live_btn, self.grid_combo, self.hist_chk, self.peak_chk, self.clip_chk, self.focus_chk):
+            row.addWidget(w)
+        row.addStretch(1)
+        row.addWidget(fit)
+        return row
+
+    def _control_bar(self) -> QFrame:
+        """Bottom bar: the exposure as big read-outs, self-timer, autofocus and the shutter."""
+        bar = QFrame()
+        bar.setObjectName("controlBar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(12)
+        self.lcd = LcdPanel()
+        lay.addWidget(self.lcd)
+        lay.addStretch(1)
+        lay.addWidget(QLabel("Self-timer"))
         self.delay_spin = QSpinBox()
         self.delay_spin.setRange(0, 60)
         self.delay_spin.setSuffix(" s")
-        r2.addWidget(self.delay_spin)
-        r2.addStretch(1)
-        c.body.addLayout(r2)
+        lay.addWidget(self.delay_spin)
+        self.af_btn = QPushButton(" Autofocus")
+        self.af_btn.setIcon(icon("target"))
+        self.af_btn.setMinimumSize(110, 52)
+        self.af_btn.setToolTip("Autofocus (F)")
+        self.shoot_btn = QPushButton(" SHOOT")
+        self.shoot_btn.setObjectName("primary")
+        self.shoot_btn.setIcon(icon("shutter", "#04211d"))
+        self.shoot_btn.setMinimumSize(184, 52)
+        self.shoot_btn.setStyleSheet("font-size: 17px;")
+        self.shoot_btn.setToolTip("Take a picture (Space)")
+        lay.addWidget(self.af_btn)
+        lay.addWidget(self.shoot_btn)
+        return bar
+
+    def _card_capture(self) -> Card:
+        c = Card("Saving")
         self.download_chk = QCheckBox("Download pictures to this computer")
         self.download_chk.setChecked(True)
         self.download_chk.setToolTip("Off = pictures stay only on the camera's memory card (much faster over Wi-Fi, especially with RAW)")
@@ -213,6 +311,10 @@ class MainWindow(QMainWindow):
         r3.addWidget(self.dir_label, 1)
         r3.addWidget(self.dir_btn)
         c.body.addLayout(r3)
+        note = QLabel("RAW + JPEG with download on: both files are written to the card and only the JPEG is copied here.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        c.body.addWidget(note)
         self.save_dir = default_save_dir()
         return c
 
@@ -228,36 +330,6 @@ class MainWindow(QMainWindow):
         self.exp_hint.setObjectName("muted")
         self.exp_hint.setWordWrap(True)
         c.body.addWidget(self.exp_hint)
-        return c
-
-    def _card_liveview(self) -> Card:
-        c = Card("Live view")
-        self.live_btn = QPushButton(" Start live view")
-        self.live_btn.setIcon(icon("eye"))
-        self.live_btn.setCheckable(True)
-        self.live_btn.setMinimumHeight(38)
-        self.live_btn.setToolTip("Live view on/off (L)")
-        c.body.addWidget(self.live_btn)
-        r = QHBoxLayout()
-        r.addWidget(QLabel("Grid"))
-        self.grid_combo = QComboBox()
-        self.grid_combo.addItems(GRIDS)
-        self.grid_combo.setCurrentIndex(1)
-        r.addWidget(self.grid_combo, 1)
-        fit = _tool_button(icon("fit"), "Reset zoom (double-click on the image). Mouse wheel = zoom, drag = pan")
-        fit.clicked.connect(self.view.reset_zoom)
-        r.addWidget(fit)
-        c.body.addLayout(r)
-        self.hist_chk = QCheckBox("Histogram")
-        self.hist_chk.setChecked(True)
-        self.focus_chk = QCheckBox("Click on the image to focus")
-        self.focus_chk.setChecked(True)
-        self.focus_chk.setToolTip("Touch autofocus: click where the camera should focus (live view must be on). Drag = pan when zoomed")
-        self.peak_chk = QCheckBox("Focus peaking (red = sharp edges)")
-        self.clip_chk = QCheckBox("Clipping warning")
-        self.clip_chk.setChecked(True)
-        for w in (self.focus_chk, self.hist_chk, self.peak_chk, self.clip_chk):
-            c.body.addWidget(w)
         return c
 
     def _card_timelapse(self) -> Card:
@@ -308,52 +380,87 @@ class MainWindow(QMainWindow):
         c.body.addWidget(self.br_btn)
         return c
 
-    def _card_birds(self) -> Card:
-        c = Card("Bird watch")
-        self.bird_chk = QCheckBox("Watch for birds in the live view")
-        self.bird_chk.setToolTip("Needs the live view. A detector on this computer looks for birds about 6 times a second.")
-        c.body.addWidget(self.bird_chk)
+    def _slider_row(self, c: Card, label: str, spin, scale: int = 1) -> None:
+        """A label, a slider and the value box, kept in step (the spin box stays the single source of truth)."""
+        r = QHBoxLayout()
+        r.setSpacing(10)
+        lab = QLabel(label)
+        lab.setMinimumWidth(150)
+        sl = QSlider(Qt.Horizontal)
+        sl.setRange(round(spin.minimum() * scale), round(spin.maximum() * scale))
+        sl.setValue(round(spin.value() * scale))
+        spin.setObjectName("vb")                      # value box without arrows (see the stylesheet)
+        spin.setFixedWidth(96)
+        spin.setAlignment(Qt.AlignRight)
+
+        def to_spin(v: int) -> None:
+            spin.setValue(v / scale if scale != 1 else v)
+
+        def to_slider(v: float) -> None:
+            sl.blockSignals(True)
+            sl.setValue(round(v * scale))
+            sl.blockSignals(False)
+        sl.valueChanged.connect(to_spin)
+        spin.valueChanged.connect(to_slider)
+        r.addWidget(lab)
+        r.addWidget(sl, 1)
+        r.addWidget(spin)
+        c.body.addLayout(r)
+
+    def _page_birds(self) -> QScrollArea:
+        body = QWidget()
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(12)
+
+        head = QHBoxLayout()
+        t = QLabel("Birds")
+        t.setObjectName("pageTitle")
         self.bird_status = QLabel("Off")
         self.bird_status.setObjectName("muted")
         self.bird_status.setWordWrap(True)
-        c.body.addWidget(self.bird_status)
+        self.bird_chk = SwitchCheckBox()
+        self.bird_chk.setAccessibleName("Watch for birds in the live view")
+        self.bird_chk.setToolTip("Watch for birds in the live view. Needs the live view: a detector on this computer looks for birds about 6 times a second.")
+        head.addWidget(t)
+        head.addStretch(1)
+        head.addWidget(self.bird_chk)
+        lay.addLayout(head)
+        lay.addWidget(self.bird_status)
         self.bird_model_btn = QPushButton(" Download detection model (3.6 MB)")
         self.bird_model_btn.setVisible(False)
         self.bird_model_btn.setIcon(icon("save"))
-        c.body.addWidget(self.bird_model_btn)
+        lay.addWidget(self.bird_model_btn)
 
-        def row(label, widget):
-            r = QHBoxLayout()
-            r.addWidget(QLabel(label))
-            r.addStretch(1)
-            r.addWidget(widget)
-            c.body.addLayout(r)
+        det = Card("Detection")
         self.bird_conf = QSpinBox()
         self.bird_conf.setRange(20, 95)
         self.bird_conf.setValue(70)
         self.bird_conf.setSuffix(" %")
         self.bird_conf.setToolTip("Minimum certainty of the detector. Lower = more birds found, more false alarms (a pale branch scored 64 % on a test photo).")
-        row("Minimum certainty", self.bird_conf)
         self.bird_area = QDoubleSpinBox()
         self.bird_area.setRange(0.1, 60.0)
         self.bird_area.setValue(0.5)
         self.bird_area.setDecimals(1)
-        self.bird_area.setSuffix(" % of frame")
+        self.bird_area.setSuffix(" %")
         self.bird_area.setToolTip("Ignore birds smaller than this share of the picture (far away, or a speck).")
-        row("Minimum size", self.bird_area)
         self.bird_confirm = QSpinBox()
         self.bird_confirm.setRange(1, 6)
         self.bird_confirm.setValue(2)
         self.bird_confirm.setSuffix(" frames")
         self.bird_confirm.setToolTip("A bird must be seen in this many consecutive analysed frames before anything happens.")
-        row("Confirm after", self.bird_confirm)
         self.bird_cool = QSpinBox()
         self.bird_cool.setRange(2, 600)
         self.bird_cool.setValue(20)
         self.bird_cool.setSuffix(" s")
         self.bird_cool.setToolTip("Pause after a detection, so one bird sitting there does not fire again and again.")
-        row("Pause after a bird", self.bird_cool)
+        self._slider_row(det, "Minimum certainty", self.bird_conf)
+        self._slider_row(det, "Minimum size", self.bird_area, 10)
+        self._slider_row(det, "Confirm after", self.bird_confirm)
+        self._slider_row(det, "Pause after a bird", self.bird_cool)
+        lay.addWidget(det)
 
+        act = Card("When a bird is seen")
         self.bird_sound_chk = QCheckBox("Sound alarm")
         self.bird_sound_chk.setChecked(True)
         self.bird_sound_test = QPushButton("Test")
@@ -364,7 +471,7 @@ class MainWindow(QMainWindow):
         r.addStretch(1)
         r.addWidget(self.bird_sound_file_btn)
         r.addWidget(self.bird_sound_test)
-        c.body.addLayout(r)
+        act.body.addLayout(r)
         self.bird_sound_file = ""
         self.bird_focus = QComboBox()
         for label, data in BIRD_FOCUS:
@@ -375,8 +482,12 @@ class MainWindow(QMainWindow):
             "(Z50II menu: AF-area mode = Auto-area, Subject detection = Animals).\n"
             "Centre / Upper part: this program aims the AF point at the detected box. The detector finds birds, "
             "not eyes, and cannot tell which end is the head: use these only if the camera's own detection is not available.")
-        c.body.addWidget(QLabel("Focus on the bird"))
-        c.body.addWidget(self.bird_focus)
+        act.body.addWidget(QLabel("Focus on the bird"))
+        act.body.addWidget(self.bird_focus)
+        hint = QLabel("The eye is chosen by the camera: set its AF-area mode to Auto-area and subject detection to Animals.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        act.body.addWidget(hint)
         self.bird_shoot_chk = QCheckBox("Take a picture")
         self.bird_shoot_chk.setChecked(True)
         self.bird_shots = QSpinBox()
@@ -386,20 +497,48 @@ class MainWindow(QMainWindow):
         r.addWidget(self.bird_shoot_chk)
         r.addStretch(1)
         r.addWidget(self.bird_shots)
-        c.body.addLayout(r)
+        act.body.addLayout(r)
+        lay.addWidget(act)
+
+        log = Card("Detections")
+        self.bird_list = QListWidget()
+        self.bird_list.setObjectName("birdList")
+        self.bird_list.setIconSize(QSize(62, 42))
+        self.bird_list.setMinimumHeight(110)
+        self.bird_list.itemDoubleClicked.connect(lambda it: QDesktopServices.openUrl(QUrl.fromLocalFile(it.data(Qt.UserRole))))
+        log.body.addWidget(self.bird_list)
         self.bird_dir_label = QLabel("")
         self.bird_dir_label.setObjectName("muted")
         self.bird_dir_label.setWordWrap(True)
-        self.bird_dir_btn = QPushButton(" Detection pictures folder…")
-        self.bird_dir_btn.setIcon(icon("folder"))
-        self.bird_dir_btn.setToolTip("Every detection is saved here as a JPEG with date and time, whatever the settings for the camera's pictures")
+        log.body.addWidget(self.bird_dir_label)
         self.bird_box_chk = QCheckBox("Draw the bird's box on the detection pictures")
         self.bird_box_chk.setChecked(True)
-        c.body.addWidget(self.bird_dir_btn)
-        c.body.addWidget(self.bird_dir_label)
-        c.body.addWidget(self.bird_box_chk)
+        log.body.addWidget(self.bird_box_chk)
+        row = QHBoxLayout()
+        self.bird_open_btn = QPushButton("Open the folder")
+        self.bird_open_btn.setToolTip("Every detection is saved here as a JPEG with date and time, whatever the settings for the camera's pictures")
+        self.bird_dir_btn = QPushButton("Change folder…")
+        self.bird_dir_btn.setIcon(icon("folder"))
+        row.addWidget(self.bird_open_btn, 1)
+        row.addWidget(self.bird_dir_btn, 1)
+        log.body.addLayout(row)
         self.bird_dir = default_bird_dir()
-        return c
+        lay.addWidget(log)
+        lay.addStretch(1)
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QScrollArea.NoFrame)
+        sa.setWidget(body)
+        return sa
+
+    def _add_bird_item(self, frame: QImage, det, when, path: str | None) -> None:
+        pm = QPixmap.fromImage(frame.scaled(124, 84, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        it = QListWidgetItem(QIcon(pm), f"{when:%H:%M:%S}  ·  bird {det.score * 100:.0f} %" + (f"\n{os.path.basename(path)}" if path else ""))
+        it.setData(Qt.UserRole, path or "")
+        it.setToolTip(path or "")
+        self.bird_list.insertItem(0, it)
+        while self.bird_list.count() > 50:
+            self.bird_list.takeItem(self.bird_list.count() - 1)
 
     def _build_shortcuts(self) -> None:
         def act(text, keys, fn):
@@ -450,6 +589,7 @@ class MainWindow(QMainWindow):
         self.bird_sound_test.clicked.connect(lambda: sound.play(self.bird_sound_file))
         self.bird_sound_file_btn.clicked.connect(self._choose_bird_sound)
         self.bird_dir_btn.clicked.connect(self._choose_bird_dir)
+        self.bird_open_btn.clicked.connect(self._open_bird_dir)
         for w in (self.bird_conf, self.bird_area, self.bird_confirm, self.bird_cool):
             w.valueChanged.connect(lambda _=None: self._apply_bird_cfg())
         self.birds.detections.connect(self.view.set_birds)
@@ -567,6 +707,8 @@ class MainWindow(QMainWindow):
     def _on_connected(self, info: CameraInfo) -> None:
         self.connecting = False
         self.info = info
+        self._last_reason = ""
+        self.error_bar.setVisible(False)
         self.model_label.setText(f"{info.model}  ·  {info.transport}" + (f"  ·  Wi-Fi: {info.network}" if info.network else ""))
         self.console.append(f"connected: {info.model} {info.serial} fw {info.firmware} via {info.transport}" + (f" (Pi on Wi-Fi \"{info.network}\")" if info.network else ""), "info")
         self.badge.set_state("Ready")
@@ -586,6 +728,12 @@ class MainWindow(QMainWindow):
         self.live_btn.blockSignals(True)
         self.live_btn.setChecked(False)
         self.live_btn.blockSignals(False)
+        self._last_reason = reason
+        self.error_bar.setText(f"✖  {reason}")
+        self.error_bar.setVisible(bool(reason))
+        if reason:
+            self.tabs.setCurrentWidget(self.console)
+        self.lcd.update_from(None)
         self.view.clear("Not connected" if not reason else f"Not connected\n{reason}")
         self.badge.set_state("Error" if reason else "Disconnected", "Connection failed" if reason else None)
         self.console.append(f"disconnected{': ' + reason if reason else ''}", "error" if reason else "info")
@@ -598,6 +746,7 @@ class MainWindow(QMainWindow):
     # ================================================================================================ camera -> GUI
     def _on_settings(self, s: dict) -> None:
         self.settings = s
+        self.lcd.update_from(s)
         for key, row in self.rows.items():
             row.update_from(s.get(key))
         b = s.get("battery")
@@ -753,6 +902,10 @@ class MainWindow(QMainWindow):
             self.bird_dir = d
             self._set_bird_dir_label()
 
+    def _open_bird_dir(self) -> None:
+        os.makedirs(self.bird_dir, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.bird_dir))
+
     def _choose_bird_sound(self) -> None:
         f, _ = QFileDialog.getOpenFileName(self, "Alarm sound (WAV)", os.path.dirname(self.bird_sound_file) or os.path.expanduser("~"),
                                            "Sound files (*.wav *.ogg *.mp3 *.flac);;All files (*)")
@@ -833,11 +986,13 @@ class MainWindow(QMainWindow):
         """A bird was confirmed: save the stamped picture (always), then alarm, focus and shoot as configured."""
         cfg = self._bird_cfg()
         self.bird_count += 1
+        path = None
         try:
             path = save_detection(cfg.folder or default_bird_dir(), frame, [det], when, cfg.draw_boxes)
             self.console.append(f"bird detected ({det.score * 100:.0f} %): {path}", "info")
         except OSError as e:
             self.console.append(f"cannot save the detection picture: {e}", "error")
+        self._add_bird_item(frame, det, when, path)
         self.bird_status.setText(f"Last bird {when:%H:%M:%S} ({det.score * 100:.0f} %) — {self.bird_count} so far")
         if cfg.sound:
             sound.play(cfg.sound_file)
@@ -938,6 +1093,17 @@ class MainWindow(QMainWindow):
         for r in self.rows.values():
             if not ok:
                 r.setEnabled(False)
+        # the live view only exists while connected; otherwise a panel says what to do (or what went wrong)
+        key = (src, "" if ok else self._last_reason, self.connecting)
+        if not ok and key != self._empty_key:
+            self._empty_key = key
+            self.empty.set_state(src, self._last_reason, self.connecting)
+        self.view_stack.setCurrentWidget(self.view if ok else self.empty)
+        for k in NEEDS_CAMERA:
+            self.nav[k].setEnabled(ok)
+        if not ok and self.nav_group.checkedId() > 0:
+            self.nav["capture"].setChecked(True)
+            self.inspector.setCurrentIndex(0)
         self._update_tl_hint()
 
     # ================================================================================================ lifecycle

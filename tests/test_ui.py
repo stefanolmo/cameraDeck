@@ -252,3 +252,90 @@ def test_peaking_speed():
     for _ in range(5):
         peaking_mask(img)
     assert (time.perf_counter() - t) / 5 < 0.15
+
+
+# ---------------------------------------------------------------------------------------------------- sidebar layout
+def test_sidebar_switches_the_pages_of_the_right_hand_panel(win):
+    from cameradeck.mainwindow import NAV
+    assert win.inspector.count() == len(NAV) == len(win.nav)
+    assert win.inspector.currentIndex() == 0 and win.nav["capture"].isChecked()
+    for i, (key, _l, _i) in enumerate(NAV):
+        win.nav[key].click()
+        assert win.inspector.currentIndex() == i and win.nav[key].isChecked()
+    assert win.rows["iso"].isVisibleTo(win.inspector.widget(1)) and win.tl_btn.isVisibleTo(win.inspector.widget(2))
+    assert win.br_btn.isVisibleTo(win.inspector.widget(3)) and win.bird_chk.isVisibleTo(win.inspector.widget(4))
+
+
+def test_pages_that_need_a_camera_are_greyed_out_until_connected(win):
+    from cameradeck.mainwindow import NEEDS_CAMERA
+    assert all(win.nav[k].isEnabled() for k in NEEDS_CAMERA) and win.nav["capture"].isEnabled()
+    win.nav["birds"].click()
+    win.toggle_connection()                                    # disconnect
+    assert pump(lambda: win.view_stack.currentWidget() is win.empty)                 # wait for the GUI, not just the worker
+    assert not any(win.nav[k].isEnabled() for k in NEEDS_CAMERA) and win.nav["capture"].isEnabled()
+    assert win.inspector.currentIndex() == 0 and win.nav["capture"].isChecked()       # moved off a page that needs the camera
+
+
+def test_not_connected_panel_replaces_the_live_view_and_explains_the_failure(win):
+    assert win.view_stack.currentWidget() is win.view
+    win.toggle_connection()
+    assert pump(lambda: win.view_stack.currentWidget() is win.empty)
+    assert win.empty.title.text() == "Camera not connected"
+    win._on_disconnected("the bridge answers, but it has no camera: no camera found on USB: plug it in")
+    assert win.empty.title.text() == "Connection failed" and win.empty.retry_btn.text() == "Retry"
+    texts = [w.text() for w in win.empty.card.findChildren(type(win.empty.title))]
+    assert any("sees no camera" in t for t in texts) and any(t == "✓" for t in texts)
+    assert win.error_bar.isVisibleTo(win) and "no camera" in win.error_bar.text()
+    assert win.tabs.currentWidget() is win.console                                   # the log is in front, like in the design
+    assert not win.live_btn.isEnabled() and not win.shoot_btn.isEnabled()
+
+
+def test_empty_state_plans_for_each_source_and_error():
+    from cameradeck.widgets import EmptyState
+    kinds = lambda src, why: [k for _b, k, _t in EmptyState.plan(src, why)]
+    assert kinds("usb", "") == ["todo"] * 3 and kinds("bridge", "") == ["todo"] * 3
+    assert kinds("bridge", "bridge answers, but it has no camera") == ["ok", "bad", "todo"]
+    assert kinds("bridge", "bridge x:8080 unreachable: timed out")[0] == "bad"
+    assert "token" in EmptyState.plan("bridge", "bridge refused the token")[0][2]
+
+
+def test_lcd_readouts_follow_the_camera_and_use_readable_values(win):
+    assert win.lcd.vals["shutter"].text() == "1/125" and win.lcd.vals["iso"].text() == "400" and win.lcd.vals["aperture"].text() == "5.6"
+    win.rows["iso"].plus.click()
+    assert pump(lambda: win.lcd.vals["iso"].text() == "800")
+    win.toggle_connection()
+    assert pump(lambda: all(v.text() == "—" for v in win.lcd.vals.values()))                       # no stale values after disconnecting
+
+
+def test_bird_detections_are_listed_newest_first_and_open_the_folder(win, tmp_path, monkeypatch):
+    import datetime
+    from PySide6.QtGui import QColor, QImage
+    from cameradeck.birds import Detection
+    frame = QImage(320, 213, QImage.Format_RGB32)
+    frame.fill(QColor("#335577"))
+    for sec in (10, 20, 30):
+        win._add_bird_item(frame, Detection(0.2, 0.2, 0.6, 0.6, 0.8), datetime.datetime(2026, 1, 1, 12, 0, sec), f"/x/bird_{sec}.jpg")
+    assert win.bird_list.count() == 3 and "12:00:30" in win.bird_list.item(0).text() and "bird_30.jpg" in win.bird_list.item(0).text()
+    for i in range(60):
+        win._add_bird_item(frame, Detection(0.2, 0.2, 0.6, 0.6, 0.8), datetime.datetime(2026, 1, 1, 13, 0, 0), None)
+    assert win.bird_list.count() == 50                                               # the list is bounded
+    opened = []
+    from cameradeck import mainwindow
+    monkeypatch.setattr(mainwindow.QDesktopServices, "openUrl", staticmethod(lambda url: opened.append(url.toLocalFile()) or True))
+    win.bird_dir = str(tmp_path / "newbirds")
+    win.bird_open_btn.click()
+    assert opened == [str(tmp_path / "newbirds")] and os.path.isdir(tmp_path / "newbirds")
+
+
+def test_bird_sliders_and_value_boxes_stay_in_step(win):
+    from PySide6.QtWidgets import QSlider
+    slider = win.bird_conf.parentWidget().findChildren(QSlider)[0]
+    slider.setValue(55)
+    assert win.bird_conf.value() == 55
+    win.bird_conf.setValue(80)
+    assert slider.value() == 80
+    area = win.bird_area.parentWidget().findChildren(QSlider)[1]
+    area.setValue(25)                                                               # tenths of a percent
+    assert win.bird_area.value() == 2.5
+    win.bird_area.setValue(0.7)
+    assert area.value() == 7
