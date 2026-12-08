@@ -88,7 +88,8 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] L'immagine di rilevamento ha data e ora leggibili ed è salvata anche con "Download pictures" spento; cartella e nomi `bird_AAAAMMGG_HHMMSS_mmm.jpg`
 - [ ] Il suono si sente sul tuo PC (prova col pulsante Test); con il tuo file WAV
 - [ ] "Pause after a bird": un uccello fermo sul ramo non fa scattare di continuo
-- [ ] Riconoscimento di un uccello nelle immagini di prova (`tests/data/`): il pettirosso della chat è da aggiungere come file
+- [x] Foto di prova `tests/data/images.webp` (pettirosso): riconosciuto con 0,85; il ramo secco in alto a sinistra viene scambiato per un uccello con 0,64 (falso positivo). Per questo la certezza minima predefinita è 70 %
+- [ ] Falsi positivi su rami, foglie e ombre con la camera vera: se sono troppi, passare a un modello più grande (YOLOX-s, più preciso, più lento)
 
 ## Limiti noti (non risolvibili con questa libreria)
 - Wi-Fi diretto camera-PC (PTP/IP): la Z50II espone solo il trasferimento file, niente scatto né live view. La via wireless è il Pi.

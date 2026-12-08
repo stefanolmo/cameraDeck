@@ -197,7 +197,7 @@ It exists only in the desktop app (not in the web interface, not on the Pi).
 1. Connect the camera and switch on **Watch for birds** (it starts the live view). The first time, press **Download detection model** (3.6 MB, YOLOX-nano, Apache-2.0,
    saved in `~/.cameradeck/models/`); the detector needs `onnxruntime` (`pip install onnxruntime`; `install.sh` tries it).
 2. The detector runs on this computer about 6 times a second (≈ 10-20 ms each) and draws a green box around every bird it sees.
-3. A bird counts when it is seen in *Confirm after* consecutive frames, with at least *Minimum certainty* and *Minimum size*; then nothing fires again for *Pause after a bird*.
+3. A bird counts when it is seen in *Confirm after* consecutive frames, with at least *Minimum certainty* (default 70 %) and *Minimum size*; then nothing fires again for *Pause after a bird*.
 4. On a detection, in this order:
    * **always** a JPEG of the live view frame with **date and time** written on it (and the bird's box and certainty, optional) is saved in the *Detection pictures folder*
      (default `~/Pictures/CameraDeck/Birds`, one file per detection, never overwritten), **whatever the settings for the camera's pictures are**;

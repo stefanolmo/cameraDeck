@@ -178,7 +178,7 @@ class BirdTrigger:
     frames (one-frame false alarms do not fire), big enough and sure enough, then silent for `cooldown` seconds (the camera is busy
     focusing and shooting, and one bird sitting there must not fire a hundred times)."""
 
-    def __init__(self, confirm: int = 2, cooldown: float = 20.0, min_score: float = 0.4, min_area: float = 0.005):
+    def __init__(self, confirm: int = 2, cooldown: float = 20.0, min_score: float = 0.7, min_area: float = 0.005):
         self.confirm, self.cooldown, self.min_score, self.min_area = confirm, cooldown, min_score, min_area
         self._streak = 0
         self._until = 0.0

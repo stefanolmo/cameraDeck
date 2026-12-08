@@ -88,7 +88,7 @@ def test_missing_model_or_onnxruntime_gives_actionable_messages(tmp_path):
 
 def _real_images():
     folder = os.environ.get("CAMERADECK_TEST_IMAGES") or os.path.join(os.path.dirname(__file__), "data")
-    return sorted(p for ext in ("jpg", "jpeg", "png") for p in glob.glob(os.path.join(folder, f"*.{ext}")))
+    return sorted(p for ext in ("jpg", "jpeg", "png", "webp") for p in glob.glob(os.path.join(folder, f"*.{ext}")))
 
 
 @pytest.mark.parametrize("path", _real_images() or [None])
@@ -108,6 +108,29 @@ def test_real_photos_of_birds_are_recognised(path):
     best = max(res, key=lambda d: d.score)
     assert best.score >= 0.4 and 0.02 < best.area < 1.0
     assert 0 <= best.x1 < best.x2 <= 1 and 0 <= best.y1 < best.y2 <= 1
+
+
+def test_robin_photo_best_detection_is_the_bird_and_the_pale_branch_stays_below_the_default_threshold():
+    """tests/data/images.webp: a robin on a branch. The detector also boxes the dead branch at top left (score ~0.64): that is why the
+    default minimum certainty is 70 %, and the trigger must pick the robin."""
+    path = os.path.join(os.path.dirname(__file__), "data", "images.webp")
+    model = os.environ.get("CAMERADECK_TEST_MODEL") or birds.default_model_path()
+    if not os.path.isfile(path):
+        pytest.skip("robin photo not present")
+    try:
+        det = YoloxDetector(model_path=model)
+    except DetectorUnavailable as e:
+        pytest.skip(str(e))
+    res = det.detect(scale_for_detector(QImage(path)), 0.3)
+    best = max(res, key=lambda d: d.score)
+    assert best.score > 0.8 and best.x1 < 0.39 < best.x2 and best.y1 < 0.36 < best.y2          # the robin's eye lies inside its box
+    assert all(d is best or d.score < 0.7 for d in res)                                        # nothing else passes the default 70 %
+    t = BirdTrigger(confirm=1, cooldown=1)
+    fired = t.update(res, 0)
+    assert fired is best
+    assert BirdConfig().conf == 0.70
+    branch_only = [d for d in res if d is not best]
+    assert BirdTrigger(confirm=1, cooldown=1).update(branch_only, 0) is None                    # a frame with only the branch: no alarm
 
 
 def test_a_frame_without_birds_gives_nothing_with_the_real_model():

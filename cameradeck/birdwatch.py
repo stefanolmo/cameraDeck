@@ -20,7 +20,7 @@ DETECT_FPS = 6.0                 # detector rate: a bird does not need more, and
 
 @dataclass
 class BirdConfig:
-    conf: float = 0.40                   # minimum detector score
+    conf: float = 0.70                   # minimum detector score (a pale branch scores ~0.64, perched birds 0.85-0.94 on the test photos)
     min_area: float = 0.005              # minimum box size, as a fraction of the frame
     confirm: int = 2                     # consecutive frames with a bird before it fires
     cooldown: float = 20.0               # seconds of silence after a trigger
