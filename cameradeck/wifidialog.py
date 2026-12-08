@@ -308,7 +308,7 @@ class WifiDialog(QDialog):
                 return
         self._start_switch(ssid, password)
 
-    def _start_switch(self, ssid: str, password: str) -> None:
+    def _start_switch(self, ssid: str, password: str, hidden: bool | None = None) -> None:
         """Ask for confirmation, then tell the Pi to join `ssid` (its connection to the camera drops)."""
         if QMessageBox.question(self, "Switch Wi-Fi",
                                 f"The Pi will leave “{self.current.text().replace('<b>', '').replace('</b>', '')}” and join “{ssid}”.\n\n"
@@ -323,7 +323,7 @@ class WifiDialog(QDialog):
 
         def work():
             try:
-                self._factory().wifi_connect(ssid, password)
+                self._factory().wifi_connect(ssid, password, hidden)
             except Exception as ex:
                 self.load_failed.emit(str(ex))
                 return
@@ -372,7 +372,7 @@ class WifiDialog(QDialog):
         if not v:
             return
         if v["switch"]:
-            self._start_switch(v["ssid"], v["password"])
+            self._start_switch(v["ssid"], v["password"], True if v["hidden"] else None)     # unticked = let the Pi find out
             return
         self._adding = True
         self.add_btn.setEnabled(False)

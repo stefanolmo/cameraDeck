@@ -1,0 +1,110 @@
+#!/usr/bin/python3
+"""Root helper for the Camera Deck bridge: the only thing the bridge may run through sudo.
+
+Why it exists: the bridge (an ordinary user) has to join / save Wi-Fi networks, and NetworkManager sometimes refuses that to a service
+user. Calling `sudo nmcli ... password SECRET` would write the password in clear text into the system journal (sudo logs the whole
+command line). This helper is called as `sudo -n <this file>` with NO arguments: the request, secret included, arrives as JSON on
+standard input, which is never logged. It also limits what the bridge can do as root to four Wi-Fi operations with checked inputs,
+instead of the whole of nmcli.
+
+Request: {"op": "join"|"add"|"modify"|"up"|"forget", "ifname", "ssid", "password", "hidden", "profile"}
+Answer (stdout): {"rc": <nmcli exit code>, "out": "<message>"}
+"""
+import json
+import re
+import subprocess
+import sys
+
+NMCLI = "/usr/bin/nmcli"
+AP_PROFILE = "CameraDeck-Setup"
+IFNAME = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
+
+
+def answer(rc, out):
+    print(json.dumps({"rc": rc, "out": out}))
+    sys.exit(0)
+
+
+def split_t(line):
+    out, cur, i = [], [], 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and i + 1 < len(line):
+            cur.append(line[i + 1])
+            i += 2
+        elif c == ":":
+            out.append("".join(cur))
+            cur = []
+            i += 1
+        else:
+            cur.append(c)
+            i += 1
+    out.append("".join(cur))
+    return out
+
+
+def wifi_profiles():
+    p = subprocess.run([NMCLI, "-t", "-f", "NAME,TYPE", "connection", "show"], capture_output=True, text=True, timeout=20)
+    names = set()
+    for line in p.stdout.splitlines():
+        parts = split_t(line)
+        if len(parts) >= 2 and parts[1] == "802-11-wireless":
+            names.add(parts[0])
+    return names
+
+
+def main():
+    try:
+        req = json.loads(sys.stdin.read(65536))
+        if not isinstance(req, dict):
+            raise ValueError
+    except ValueError:
+        answer(2, "bad request")
+    op = req.get("op")
+    ifname = str(req.get("ifname") or "wlan0")
+    ssid = req.get("ssid")
+    password = req.get("password") or ""
+    profile = req.get("profile")
+    hidden = bool(req.get("hidden"))
+    if not IFNAME.match(ifname):
+        answer(2, "invalid interface name")
+    if not isinstance(password, str) or (password and not 8 <= len(password) <= 63):
+        answer(2, "a Wi-Fi password must be 8-63 characters")
+    if op in ("join", "add"):
+        if not isinstance(ssid, str) or not ssid or len(ssid.encode()) > 32 or "\0" in ssid:
+            answer(2, "invalid network name")
+    if op in ("modify", "up", "forget"):
+        if not isinstance(profile, str) or profile == AP_PROFILE or profile not in wifi_profiles():
+            answer(2, "not a saved Wi-Fi network")
+
+    if op == "join":
+        argv = ["--wait", "40", "device", "wifi", "connect", ssid, "ifname", ifname]
+        if password:
+            argv += ["password", password]
+        if hidden:
+            argv += ["hidden", "yes"]
+    elif op == "add":
+        argv = ["connection", "add", "type", "wifi", "ifname", ifname, "con-name", ssid, "ssid", ssid, "connection.autoconnect", "yes"]
+        if password:
+            argv += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]
+        if hidden:
+            argv += ["802-11-wireless.hidden", "yes"]
+    elif op == "modify":
+        argv = ["connection", "modify", "id", profile, "802-11-wireless.hidden", "yes" if hidden else "no", "connection.autoconnect", "yes"]
+        if password:
+            argv += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]
+    elif op == "up":
+        argv = ["connection", "up", "id", profile, "ifname", ifname]
+    elif op == "forget":
+        argv = ["connection", "delete", "id", profile]
+    else:
+        answer(2, "unknown operation")
+    try:
+        p = subprocess.run([NMCLI, *argv], capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        answer(124, "timeout")
+    answer(p.returncode, (p.stdout if p.returncode == 0 else (p.stderr or p.stdout)).strip())
+
+
+if __name__ == "__main__":
+    main()

@@ -134,8 +134,11 @@ class RemoteCamera(CameraBackend):
     def wifi_add(self, ssid: str, password: str = "", hidden: bool = False) -> dict:
         return self._json("POST", "/api/wifi/add", {"ssid": ssid, "password": password, "hidden": hidden}, timeout=30.0)
 
-    def wifi_connect(self, ssid: str, password: str = "") -> dict:
-        return self._json("POST", "/api/wifi/connect", {"ssid": ssid, "password": password}, timeout=15.0)
+    def wifi_connect(self, ssid: str, password: str = "", hidden: bool | None = None) -> dict:
+        body = {"ssid": ssid, "password": password}
+        if hidden is not None:
+            body["hidden"] = hidden
+        return self._json("POST", "/api/wifi/connect", body, timeout=15.0)
 
     def capture(self, dest_dir: str | None) -> str | None:
         resp, data = self._request("POST", "/api/capture", {"download": dest_dir is not None}, timeout=120.0, retry=False)

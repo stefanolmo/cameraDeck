@@ -173,7 +173,11 @@ Typing the name of a network that is already saved updates its password instead 
 Switching drops the connection to the bridge: put the PC on the same network and press Connect again. If the Pi cannot join (wrong password, out of
 range) it removes the half-made profile and returns to the previous network. If it ends up with no network at all, `CameraDeck-Setup` opens.
 The password you type travels over the bridge's plain HTTP (protected only by the token): use it on a network you trust.
-Needs NetworkManager on the Pi; `install-pi.sh` adds a sudoers rule limited to `nmcli` for the service user. **Not yet tried on a real Pi.**
+Needs NetworkManager on the Pi; when NetworkManager refuses a change to the service user, the bridge uses a small root helper
+(`/usr/local/lib/cameradeck/nm-helper`, installed by `install-pi.sh`) through a sudoers rule that allows that one program and nothing else.
+The helper receives the request, **password included, on its standard input**: `sudo` logs command lines, so a password must never be on one
+(an earlier version used `sudo nmcli … password …` and wrote the Wi-Fi password into the journal: after updating, change that password and clear the journal).
+The helper accepts only four operations (join, add/modify, up, forget a saved Wi-Fi network) with checked inputs. **Not yet tried on a real Pi.**
 
 
 ## Web interface (control from a phone or any browser)

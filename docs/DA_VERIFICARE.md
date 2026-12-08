@@ -63,6 +63,9 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] "Save and switch now" su una rete nascosta con password: il Pi la raggiunge (profilo con `802-11-wireless.hidden yes`)
 - [ ] Reinserire il nome di una rete già salvata aggiorna la password senza creare un doppione (`NomeRete 1`)
 - [ ] Rete aperta (senza password) aggiunta e raggiunta
+- [ ] **Password Wi-Fi nel registro:** una versione precedente la scriveva in chiaro (`sudo … nmcli … password …`). Dopo l'aggiornamento: (a) cambia la password della rete interessata, (b) pulisci il registro (`sudo journalctl --rotate && sudo journalctl --vacuum-time=1s`), (c) dopo un cambio rete controlla che `sudo journalctl -n 50 --no-pager | grep -i password` non mostri più la password
+- [ ] L'helper esiste e funziona: `ls -l /usr/local/lib/cameradeck/nm-helper` (root, 755), `sudo -l` mostra solo quel programma, `/etc/sudoers.d/cameradeck-nmcli` non esiste più
+- [ ] "Save and switch now" su una rete appena comparsa (non ancora in cache): il Pi la raggiunge al primo tentativo (non più `No network with SSID … found`)
 - [ ] Il permesso su `nmcli` basta anche per `connection add` / `connection modify` (come per il cambio rete; altrimenti il messaggio d'errore compare nella finestra)
 - [ ] Cambio rete fallito: la finestra mostra il motivo ("The Pi could NOT join…") entro un paio di minuti, e il Pi risulta tornato sulla rete precedente. Il motivo è anche nel log: `journalctl -u cameradeck-bridge -n 30 --no-pager | grep wifi`
 - [ ] "Save" da solo non sposta il Pi (comportamento voluto di NetworkManager); il messaggio lo dice

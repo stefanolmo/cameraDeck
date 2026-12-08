@@ -24,7 +24,7 @@ API (JSON unless noted; every request needs `Authorization: Bearer <token>` when
     GET  /api/wifi/result {"state": "idle"|"switching"|"done"|"failed", "ssid", "message"}  outcome of the last switch (readable again
                           once the Pi is back on a network the client can reach, e.g. after a failed attempt)
     POST /api/wifi/add    {"ssid", "password"?, "hidden"?}  save a network (WPA/WPA2 or open) without joining it; answers when done
-    POST /api/wifi/connect {"ssid", "password"?}  answers at once, then (1 s later) switches this machine to that network:
+    POST /api/wifi/connect {"ssid", "password"?, "hidden"?}  answers at once, then (1 s later) switches this machine to that network:
                           the connection to the bridge drops and the client must join the same network
 
 One lock serialises all camera access (libgphoto2 is not thread-safe). If the camera disappears (cable pulled, camera
@@ -443,6 +443,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _post_api_wifi_connect(self, body):
         nm = self._nm()
         ssid, password = str(body["ssid"]), str(body.get("password", ""))
+        hidden = None if body.get("hidden") is None else bool(body["hidden"])     # None = decide from a scan
         if not ssid or len(ssid.encode()) > 32:
             raise ValueError("invalid network name")
         if password and not 8 <= len(password) <= 63:
@@ -455,7 +456,9 @@ class _Handler(BaseHTTPRequestHandler):
             with srv.wifi_lock:
                 time.sleep(srv.wifi_delay)                    # let this answer reach the client before the link goes away
                 visible = {n.ssid for n in nm.scan("auto")}
-                ok, msg = switch_network(nm, ssid, password, visible)
+                if hidden is None and ssid not in visible and ssid not in nm.known_ssids():
+                    visible = {n.ssid for n in nm.scan("yes")}      # the cache may be stale: never call a network "hidden" on its word
+                ok, msg = switch_network(nm, ssid, password, visible, hidden)
                 srv.wifi_state = {"state": "done" if ok else "failed", "ssid": ssid,
                                   "message": "" if ok else (msg or "the connection could not be established")}
                 log(f"wifi switch to {ssid!r}: " + ("ok" if ok else f"FAILED ({msg}); previous network restored"))

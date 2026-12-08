@@ -26,9 +26,14 @@ class FakeNM:
         self.good_passwords = {"Studio": "studio-pw"}
         self.rescans = []
         self.has_nmcli = True
+        self.fresh_only = []                       # networks the cached scan ("auto") does not list yet, a fresh one ("yes") does
+        self.no_network_unless_hidden = set()      # ssids that nmcli can only join with "hidden yes"
+        self.no_network_if_hidden = set()          # ssids that nmcli cannot join when told "hidden yes" (the real HNO case)
 
     def available(self): return self.has_nmcli
-    def scan(self, rescan="yes"): self.rescans.append(rescan); return list(self.nets)
+    def scan(self, rescan="yes"):
+        self.rescans.append(rescan)
+        return list(self.nets) + (list(self.fresh_only) if rescan == "yes" else [])
     def known_ssids(self): return dict(self.saved)
     def active_wifi_profile(self): return self.active
     def wifi_profiles(self): return set(self.saved.values())
@@ -42,6 +47,8 @@ class FakeNM:
 
     def join(self, ssid, pw, hidden):
         self.calls.append(f"join {ssid} hidden={hidden}")
+        if (ssid in self.no_network_if_hidden and hidden) or (ssid in self.no_network_unless_hidden and not hidden):
+            return False, f"Error: No network with SSID '{ssid}' found."
         self.saved.setdefault(ssid, ssid)                           # nmcli saves the profile even when the password is wrong
         if self.good_passwords.get(ssid, "") == pw:
             self.active = ssid
@@ -174,8 +181,9 @@ class FakeClient:
             {"ssid": "Home", "signal": 82, "security": "WPA2", "known": True, "active": True, "visible": True},
             {"ssid": "Garage", "signal": 0, "security": "", "known": True, "active": False, "visible": False}]}
 
-    def wifi_connect(self, ssid, password=""):
+    def wifi_connect(self, ssid, password="", hidden=None):
         self.store["connect"] = (ssid, password)
+        self.store["connect_hidden"] = hidden
         return {"ok": True}
 
 
@@ -421,3 +429,152 @@ def test_saving_a_network_says_it_will_not_be_used_until_the_current_one_is_lost
     dlg.add_btn.click()
     assert pump(lambda: "does NOT leave its current network" in dlg.note.text())
     dlg.close()
+
+
+# ---------------------------------------------------------------------------------------------------- hidden or not: do not trust a stale scan
+def test_a_network_missing_from_the_cached_scan_is_looked_up_with_a_fresh_scan_before_calling_it_hidden(srv):
+    """The real case: 'HNO' was visible but not yet in NetworkManager's cache; the Pi tried "hidden yes" and nmcli failed."""
+    nm = srv.nm_fake
+    nm.fresh_only = [ws.Network("HNO", 70, "WPA2")]
+    nm.no_network_if_hidden = {"HNO"}
+    nm.good_passwords["HNO"] = "pw-of-hno1"
+    cam = RemoteCamera(srv.addr, "tok")
+    cam.wifi_connect("HNO", "pw-of-hno1")
+    end = time.time() + 4
+    while cam.wifi_result()["state"] == "switching" and time.time() < end:
+        time.sleep(0.02)
+    assert cam.wifi_result()["state"] == "done"
+    assert "join HNO hidden=False" in nm.calls and "join HNO hidden=True" not in nm.calls
+    assert "yes" in nm.rescans                                                            # a fresh radio scan was made
+
+
+def test_wrong_guess_is_retried_the_other_way_but_an_explicit_flag_is_respected():
+    nm = FakeNM()
+    nm.no_network_unless_hidden = {"Secret"}
+    nm.good_passwords["Secret"] = "secret-pw1"
+    ok, _ = ws.switch_network(nm, "Secret", "secret-pw1", {"Secret"})                     # guessed visible, really hidden
+    assert ok and nm.calls == ["join Secret hidden=False", "join Secret hidden=True"]
+    nm2 = FakeNM()
+    nm2.no_network_if_hidden = {"Plain"}
+    nm2.good_passwords["Plain"] = "plain-pw12"
+    ok, _ = ws.switch_network(nm2, "Plain", "plain-pw12", set())                          # guessed hidden, really visible
+    assert ok and nm2.calls == ["join Plain hidden=True", "join Plain hidden=False"]
+    nm3 = FakeNM()
+    nm3.no_network_if_hidden = {"Plain"}
+    ok, msg = ws.switch_network(nm3, "Plain", "plain-pw12", {"Plain"}, hidden=True)      # the user said hidden: no second guess
+    assert not ok and nm3.calls[:1] == ["join Plain hidden=True"] and "join Plain hidden=False" not in nm3.calls
+
+
+def test_ticking_hidden_in_the_add_dialog_sends_the_flag_and_unticked_lets_the_pi_decide(monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    store = {}
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    for ticked, expected in ((True, True), (False, None)):
+        dlg = WifiDialog(lambda: FakeClient(store))
+        dlg.show()
+        assert pump(lambda: dlg.table.rowCount() == 3)
+        monkeypatch.setattr(dlg, "_ask_new_network", lambda t=ticked: {"ssid": "HNO", "password": "pw-of-hno1", "hidden": t, "switch": True})
+        dlg.add_btn.click()
+        assert pump(lambda: "connect" in store)
+        assert store["connect_hidden"] is expected
+        store.clear()
+        dlg.close()
+
+
+# ---------------------------------------------------------------------------------------------------- no secrets on a command line
+def test_privileged_calls_go_through_the_helper_with_the_secret_on_stdin_only(monkeypatch):
+    """Seen in a real journal: `sudo ... nmcli ... password <the password>`. Never again: sudo logs command lines, stdin is not logged."""
+    import json as _json
+    nm = ws.NM("wlan0")
+    seen = []
+
+    def run(*args, timeout=30.0):
+        return 4, "Error: Insufficient privileges"                    # polkit refuses the service user
+    monkeypatch.setattr(nm, "run", run)
+    monkeypatch.setattr(ws.os, "geteuid", lambda: 1000)
+
+    def fake_subprocess_run(cmd, **kw):
+        seen.append((cmd, kw.get("input")))
+        return subprocess.CompletedProcess(cmd, 0, _json.dumps({"rc": 0, "out": ""}), "")
+    monkeypatch.setattr(ws.subprocess, "run", fake_subprocess_run)
+    ok, _ = nm.join("HNO", "Austra-secret-1!", True)
+    assert ok
+    cmd, stdin = seen[-1]
+    assert cmd == ["sudo", "-n", ws.HELPER]                                 # nothing but the helper's path on the command line
+    assert "Austra-secret-1!" not in " ".join(cmd)
+    req = _json.loads(stdin)
+    assert req["op"] == "join" and req["ssid"] == "HNO" and req["password"] == "Austra-secret-1!" and req["hidden"] is True
+    nm.add_profile("Other", "another-secret1", False)
+    assert _json.loads(seen[-1][1])["op"] == "add" and "another-secret1" not in " ".join(seen[-1][0])
+
+
+def test_helper_missing_or_sudo_refusing_gives_an_actionable_message(monkeypatch):
+    nm = ws.NM("wlan0")
+    monkeypatch.setattr(nm, "run", lambda *a, **k: (4, "Insufficient privileges"))
+    monkeypatch.setattr(ws.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(ws.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "sudo: a password is required"))
+    ok, msg = nm.join("X", "12345678", False)
+    assert not ok and "a password is required" in msg and "install-pi.sh" in msg
+
+
+def _load_helper():
+    import importlib.machinery
+    import importlib.util
+    import os
+    path = os.path.join(os.path.dirname(__file__), "..", "packaging", "cameradeck-nm-helper")
+    loader = importlib.machinery.SourceFileLoader("nm_helper", path)
+    spec = importlib.util.spec_from_loader("nm_helper", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def _helper_run(helper, monkeypatch, request, profiles=("Home",)):
+    import io
+    import json as _json
+    ran = []
+
+    def fake_run(argv, **kw):
+        ran.append(argv)
+        if argv[1:4] == ["-t", "-f", "NAME,TYPE"]:
+            return subprocess.CompletedProcess(argv, 0, "".join(f"{p}:802-11-wireless\n" for p in profiles) + "lo:loopback\n", "")
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+    monkeypatch.setattr(helper.subprocess, "run", fake_run)
+    monkeypatch.setattr(helper.sys, "stdin", io.StringIO(_json.dumps(request)))
+    out = io.StringIO()
+    monkeypatch.setattr(helper.sys, "stdout", out)
+    try:
+        helper.main()
+    except SystemExit:
+        pass
+    return _json.loads(out.getvalue()), [a for a in ran if a[1:4] != ["-t", "-f", "NAME,TYPE"]]
+
+
+def test_helper_builds_nmcli_commands_and_rejects_anything_else(monkeypatch):
+    h = _load_helper()
+    ans, ran = _helper_run(h, monkeypatch, {"op": "join", "ssid": "HNO", "password": "12345678", "hidden": True, "ifname": "wlan0"})
+    assert ans == {"rc": 0, "out": "ok"}
+    assert ran == [["/usr/bin/nmcli", "--wait", "40", "device", "wifi", "connect", "HNO", "ifname", "wlan0", "password", "12345678", "hidden", "yes"]]
+    ans, ran = _helper_run(h, monkeypatch, {"op": "up", "profile": "Home"})
+    assert ran == [["/usr/bin/nmcli", "connection", "up", "id", "Home", "ifname", "wlan0"]]
+    ans, ran = _helper_run(h, monkeypatch, {"op": "forget", "profile": "Home"})
+    assert ran == [["/usr/bin/nmcli", "connection", "delete", "id", "Home"]]
+    for bad in ({"op": "join", "ssid": "x" * 40, "password": "12345678"},                 # SSID too long
+                {"op": "join", "ssid": "A", "password": "short"},                         # bad password
+                {"op": "join", "ssid": "A", "password": "12345678", "ifname": "wlan0; rm -rf /"},
+                {"op": "forget", "profile": "lo"},                                        # not a Wi-Fi profile
+                {"op": "forget", "profile": "CameraDeck-Setup"},                          # never the hotspot
+                {"op": "up", "profile": "Nonexistent"},
+                {"op": "reboot"}, {"op": "join"}):
+        ans, ran = _helper_run(h, monkeypatch, bad)
+        assert ans["rc"] != 0 and ran == [], bad                                           # refused, nothing was executed
+    ans, ran = _helper_run(h, monkeypatch, {"op": "add", "ssid": "Open", "hidden": False})
+    assert "wifi-sec.psk" not in ran[0] and "802-11-wireless.hidden" not in ran[0]
+
+
+def test_installer_replaces_the_broad_sudoers_rule_with_the_helper_only():
+    import os
+    text = open(os.path.join(os.path.dirname(__file__), "..", "packaging", "install-pi.sh")).read()
+    assert "NOPASSWD: /usr/local/lib/cameradeck/nm-helper" in text and "NOPASSWD: /usr/bin/nmcli" not in text
+    assert "rm -f /etc/sudoers.d/cameradeck-nmcli" in text                                # the old rule is removed
+    assert os.access(os.path.join(os.path.dirname(__file__), "..", "packaging", "cameradeck-nm-helper"), os.X_OK)

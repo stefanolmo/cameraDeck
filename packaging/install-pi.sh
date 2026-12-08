@@ -62,10 +62,13 @@ sleep 2
 systemctl --no-pager --lines=6 status cameradeck-bridge.service || true
 
 if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then
-    echo "==> Let the bridge (user '$RUN_USER') switch Wi-Fi from the app (nmcli through sudo, only that command)"
-    echo "$RUN_USER ALL=(root) NOPASSWD: /usr/bin/nmcli" | sudo tee /etc/sudoers.d/cameradeck-nmcli >/dev/null
-    sudo chmod 440 /etc/sudoers.d/cameradeck-nmcli
-    sudo visudo -cf /etc/sudoers.d/cameradeck-nmcli >/dev/null || { sudo rm -f /etc/sudoers.d/cameradeck-nmcli; echo "sudoers rule rejected and removed"; }
+    echo "==> Let the bridge (user '$RUN_USER') switch Wi-Fi from the app, through a root helper that takes secrets on stdin"
+    sudo install -d -m 755 -o root -g root /usr/local/lib/cameradeck
+    sudo install -m 755 -o root -g root "$HERE/packaging/cameradeck-nm-helper" /usr/local/lib/cameradeck/nm-helper
+    echo "$RUN_USER ALL=(root) NOPASSWD: /usr/local/lib/cameradeck/nm-helper \"\"" | sudo tee /etc/sudoers.d/cameradeck-nm >/dev/null
+    sudo chmod 440 /etc/sudoers.d/cameradeck-nm
+    sudo visudo -cf /etc/sudoers.d/cameradeck-nm >/dev/null || { sudo rm -f /etc/sudoers.d/cameradeck-nm; echo "sudoers rule rejected and removed"; }
+    sudo rm -f /etc/sudoers.d/cameradeck-nmcli          # the old rule allowed the whole of nmcli and put passwords in the journal
     echo "==> Wi-Fi setup hotspot (when no known network is found the Pi opens 'CameraDeck-Setup')"
     if [ ! -s /etc/cameradeck/setup-password ]; then
         openssl rand -hex 5 | sudo tee /etc/cameradeck/setup-password >/dev/null      # 10 characters, typed once on the phone

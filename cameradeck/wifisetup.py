@@ -31,6 +31,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+HELPER = "/usr/local/lib/cameradeck/nm-helper"      # root helper installed by install-pi.sh (see packaging/cameradeck-nm-helper)
 AP_NAME = "CameraDeck-Setup"           # NetworkManager profile name and SSID of the hotspot
 AP_ADDRESS = "10.42.0.1"               # what NetworkManager's "shared" mode uses for the hotspot interface
 
@@ -78,22 +79,40 @@ class NM:
     def __init__(self, ifname: str = ""):
         self.ifname = ifname
 
-    def run(self, *args: str, timeout: float = 30.0, sudo: bool = False) -> tuple[int, str]:
-        cmd = ["sudo", "-n", "nmcli", *args] if sudo else ["nmcli", *args]
+    def run(self, *args: str, timeout: float = 30.0) -> tuple[int, str]:
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            p = subprocess.run(["nmcli", *args], capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             return 124, "timeout"
         except OSError as e:
             return 127, str(e)
         return p.returncode, (p.stdout if p.returncode == 0 else (p.stderr or p.stdout)).strip()
 
-    def run_priv(self, *args: str, timeout: float = 30.0) -> tuple[int, str]:
-        """For commands that change connections. A service user without the polkit right is retried through `sudo -n`
-        (the installer adds a sudoers rule for nmcli); root and users that polkit already allows never need it."""
-        rc, out = self.run(*args, timeout=timeout)
+    def _helper(self, op: str, timeout: float = 90.0, **payload) -> tuple[int, str]:
+        """Run a privileged operation through the root helper. The request, secrets included, goes on its STDIN: `sudo` logs
+        command lines, so a password must never be in one."""
+        payload.update(op=op, ifname=self.wifi_device())
+        try:
+            p = subprocess.run(["sudo", "-n", HELPER], input=json.dumps(payload), capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return 124, "timeout"
+        except OSError as e:
+            return 127, str(e)
+        if p.returncode != 0:                                  # sudo itself refused (no rule, no helper): say what to do
+            why = (p.stderr or p.stdout or "").strip()
+            return p.returncode, f"{why or 'sudo refused'} — run install-pi.sh again to install the Wi-Fi helper"
+        try:
+            r = json.loads(p.stdout)
+            return int(r["rc"]), str(r["out"])
+        except (ValueError, KeyError, TypeError):
+            return 1, "the Wi-Fi helper answered nonsense"
+
+    def _priv(self, direct: list[str], op: str, timeout: float = 60.0, **payload) -> tuple[int, str]:
+        """A command that changes connections. Tried directly first (works where polkit allows it: the password then only
+        appears in this process's own argument list); when NetworkManager says the user lacks the right, through the root helper."""
+        rc, out = self.run(*direct, timeout=timeout)
         if rc != 0 and os.geteuid() != 0 and any(w in out.lower() for w in ("privilege", "not authorized", "permission")):
-            return self.run(*args, timeout=timeout, sudo=True)
+            return self._helper(op, timeout, **payload)
         return rc, out
 
     def available(self) -> bool:
@@ -163,6 +182,7 @@ class NM:
                     "connection.autoconnect", "yes"]
             if password:
                 args += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]
+            return self._rc(self._priv(args, "modify", profile=known[ssid], password=password, hidden=hidden))
         else:
             args = ["connection", "add", "type", "wifi", "ifname", self.wifi_device(), "con-name", ssid, "ssid", ssid,
                     "connection.autoconnect", "yes"]
@@ -170,8 +190,11 @@ class NM:
                 args += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password]
             if hidden:
                 args += ["802-11-wireless.hidden", "yes"]
-        rc, out = self.run_priv(*args)
-        return rc == 0, out
+        return self._rc(self._priv(args, "add", ssid=ssid, password=password, hidden=hidden))
+
+    @staticmethod
+    def _rc(res: tuple[int, str]) -> tuple[bool, str]:
+        return res[0] == 0, res[1]
 
     def active_wifi_profile(self) -> str:
         rc, text = self.run("-t", "-f", "NAME,TYPE", "connection", "show", "--active")
@@ -182,8 +205,7 @@ class NM:
         return ""
 
     def up(self, profile: str) -> tuple[bool, str]:
-        rc, out = self.run_priv("connection", "up", "id", profile, "ifname", self.wifi_device(), timeout=60)
-        return rc == 0, out
+        return self._rc(self._priv(["connection", "up", "id", profile, "ifname", self.wifi_device()], "up", profile=profile))
 
     def start_ap(self, password: str) -> bool:
         dev = self.wifi_device()
@@ -208,11 +230,10 @@ class NM:
             args += ["password", password]
         if hidden:
             args += ["hidden", "yes"]
-        rc, out = self.run_priv(*args, timeout=60)
-        return rc == 0, out
+        return self._rc(self._priv(args, "join", ssid=ssid, password=password, hidden=hidden))
 
     def forget(self, name: str) -> None:
-        self.run_priv("connection", "delete", "id", name)
+        self._priv(["connection", "delete", "id", name], "forget", profile=name)
 
     def stations(self) -> int:
         """Devices currently connected to the hotspot (0 if it cannot be told)."""
@@ -223,17 +244,21 @@ class NM:
         return p.stdout.count("Station ") if p.returncode == 0 else 0
 
 
-def switch_network(nm, ssid: str, password: str = "", visible: set[str] | None = None) -> tuple[bool, str]:
-    """Move the Wi-Fi to `ssid`. A saved network is simply brought up; a new one is joined with `password` (hidden if it is
-    not in `visible`). If the switch fails the half-made profile is removed and the previous network is brought back, so a
-    wrong password does not strand the Pi."""
+def switch_network(nm, ssid: str, password: str = "", visible: set[str] | None = None, hidden: bool | None = None) -> tuple[bool, str]:
+    """Move the Wi-Fi to `ssid`. A saved network is simply brought up; a new one is joined with `password`. `hidden` says whether
+    it is a hidden network; None = decide from `visible` (the networks seen in a scan) and, if that was wrong ("No network with
+    SSID ... found"), try once the other way. If the switch fails the half-made profile is removed and the previous network is
+    brought back, so a wrong password does not strand the Pi."""
     prev = nm.active_wifi_profile()
     known = nm.known_ssids()
     if ssid in known and not password:
         ok, msg = nm.up(known[ssid])
     else:
         before = nm.wifi_profiles()
-        ok, msg = nm.join(ssid, password, hidden=ssid not in (visible or set()))
+        guess = ssid not in (visible or set())
+        ok, msg = nm.join(ssid, password, hidden=guess if hidden is None else hidden)
+        if not ok and hidden is None and "no network with ssid" in msg.lower():
+            ok, msg = nm.join(ssid, password, hidden=not guess)         # the scan was stale or lied: the other way
         if not ok:
             for name in nm.wifi_profiles() - before:
                 nm.forget(name)
