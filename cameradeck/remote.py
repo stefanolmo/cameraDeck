@@ -128,6 +128,9 @@ class RemoteCamera(CameraBackend):
     def wifi_list(self, rescan: bool = False) -> dict:
         return self._json("GET", "/api/wifi" + ("?rescan=1" if rescan else ""), timeout=45.0)
 
+    def wifi_result(self) -> dict:
+        return self._json("GET", "/api/wifi/result", timeout=8.0)
+
     def wifi_add(self, ssid: str, password: str = "", hidden: bool = False) -> dict:
         return self._json("POST", "/api/wifi/add", {"ssid": ssid, "password": password, "hidden": hidden}, timeout=30.0)
 

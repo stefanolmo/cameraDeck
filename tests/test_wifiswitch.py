@@ -145,9 +145,21 @@ def test_api_validation_and_missing_networkmanager(srv):
         RemoteCamera(srv.addr, "bad").wifi_list()
 
 
+@pytest.fixture(autouse=True)
+def fast_result_polling(monkeypatch):
+    import cameradeck.wifidialog as wd
+    monkeypatch.setattr(wd, "RESULT_POLL_S", 0.05)
+    monkeypatch.setattr(wd, "RESULT_WAIT_S", 3.0)
+
+
 class FakeClient:
     def __init__(self, store):
         self.store = store
+
+    def wifi_result(self):
+        if "result" in self.store:
+            return self.store["result"]
+        raise RuntimeError("unreachable")                   # a successful switch: the Pi left this network
 
     def wifi_add(self, ssid, password="", hidden=False):
         if ssid == "Refused":
@@ -346,4 +358,66 @@ def test_dialog_add_and_switch_asks_for_confirmation_then_joins(monkeypatch):
     dlg.add_btn.click()
     assert pump(lambda: got == ["Hidden1"]) and store["connect"] == ("Hidden1", "pw-hidden1")
     assert not dlg.add_btn.isEnabled()                                                 # the list is stale until reopened
+    dlg.close()
+
+
+# ---------------------------------------------------------------------------------------------------- the outcome of a switch
+def test_api_reports_the_outcome_of_a_switch(srv):
+    cam = RemoteCamera(srv.addr, "tok")
+    assert cam.wifi_result()["state"] == "idle"
+    cam.wifi_connect("Studio", "wrong-password")
+    end = time.time() + 3
+    while cam.wifi_result()["state"] == "switching" and time.time() < end:
+        time.sleep(0.02)
+    r = cam.wifi_result()
+    assert r["state"] == "failed" and r["ssid"] == "Studio" and "Secrets were required" in r["message"]
+    assert srv.nm_fake.active == "Home"                                                   # back on the old network
+    cam.wifi_connect("Studio", "studio-pw")
+    end = time.time() + 3
+    while cam.wifi_result()["state"] != "done" and time.time() < end:
+        time.sleep(0.02)
+    assert cam.wifi_result() == {"state": "done", "ssid": "Studio", "message": ""}
+
+
+def test_dialog_shows_why_a_switch_failed_and_becomes_usable_again(monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    store = {}
+    dlg = WifiDialog(lambda: FakeClient(store))
+    dlg.show()
+    assert pump(lambda: dlg.table.rowCount() == 3)
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    monkeypatch.setattr(dlg, "_ask_new_network", lambda: {"ssid": "Studio", "password": "bad-password", "hidden": False, "switch": True})
+    store["result"] = {"state": "failed", "ssid": "Studio", "message": "Secrets were required, but not provided"}
+    dlg.add_btn.click()
+    assert pump(lambda: "could NOT join" in dlg.note.text())
+    assert "Secrets were required" in dlg.note.text() and "previous network" in dlg.note.text()
+    assert pump(lambda: dlg.add_btn.isEnabled() and dlg.refresh_btn.isEnabled() and not dlg._switched)      # not stuck "switching"
+    dlg.close()
+
+
+def test_dialog_after_a_successful_switch_waits_quietly_for_the_pc_to_follow(monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    store = {}
+    dlg = WifiDialog(lambda: FakeClient(store))                  # no "result": the Pi is unreachable, as after a real switch
+    dlg.show()
+    assert pump(lambda: dlg.table.rowCount() == 3)
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
+    monkeypatch.setattr(dlg, "_ask_new_network", lambda: {"ssid": "Studio", "password": "studio-pw", "hidden": False, "switch": True})
+    dlg.add_btn.click()
+    assert pump(lambda: "Switching to" in dlg.current.text())
+    time.sleep(0.4)
+    assert "Switching to" in dlg.current.text() and not dlg.add_btn.isEnabled()          # no false error while unreachable
+    store["result"] = {"state": "done", "ssid": "Studio", "message": ""}                  # the PC joined the same network
+    assert pump(lambda: "joined" in dlg.current.text())
+    dlg.close()
+
+
+def test_saving_a_network_says_it_will_not_be_used_until_the_current_one_is_lost(monkeypatch):
+    store = {}
+    dlg = WifiDialog(lambda: FakeClient(store))
+    dlg.show()
+    assert pump(lambda: dlg.table.rowCount() == 3)
+    monkeypatch.setattr(dlg, "_ask_new_network", lambda: {"ssid": "Studio", "password": "studio-pw", "hidden": False, "switch": False})
+    dlg.add_btn.click()
+    assert pump(lambda: "does NOT leave its current network" in dlg.note.text())
     dlg.close()

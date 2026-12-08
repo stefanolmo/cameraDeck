@@ -21,6 +21,8 @@ API (JSON unless noted; every request needs `Authorization: Bearer <token>` when
     POST /api/focus       {"x", "y"}  touch autofocus, fractions 0..1 of the live view image
     GET  /api/wifi        ?rescan=1 for a fresh radio scan -> {"current", "networks": [{"ssid", "signal" 0-100, "security",
                           "known", "active", "visible"}]}   (needs NetworkManager)
+    GET  /api/wifi/result {"state": "idle"|"switching"|"done"|"failed", "ssid", "message"}  outcome of the last switch (readable again
+                          once the Pi is back on a network the client can reach, e.g. after a failed attempt)
     POST /api/wifi/add    {"ssid", "password"?, "hidden"?}  save a network (WPA/WPA2 or open) without joining it; answers when done
     POST /api/wifi/connect {"ssid", "password"?}  answers at once, then (1 s later) switches this machine to that network:
                           the connection to the bridge drops and the client must join the same network
@@ -420,6 +422,9 @@ class _Handler(BaseHTTPRequestHandler):
         current = next((r["ssid"] for r in rows if r["active"]), "") or wifi_name()
         self._json({"current": current, "networks": rows})
 
+    def _get_api_wifi_result(self, _):
+        self._json(dict(self.server.wifi_state))
+
     def _post_api_wifi_add(self, body):
         nm = self._nm()
         ssid, password, hidden = str(body["ssid"]), str(body.get("password", "")), bool(body.get("hidden", False))
@@ -444,12 +449,15 @@ class _Handler(BaseHTTPRequestHandler):
             raise ValueError("a Wi-Fi password must be 8-63 characters")
         srv = self.server
         known = ssid in nm.known_ssids()
+        srv.wifi_state = {"state": "switching", "ssid": ssid, "message": ""}
 
         def work():
             with srv.wifi_lock:
                 time.sleep(srv.wifi_delay)                    # let this answer reach the client before the link goes away
                 visible = {n.ssid for n in nm.scan("auto")}
                 ok, msg = switch_network(nm, ssid, password, visible)
+                srv.wifi_state = {"state": "done" if ok else "failed", "ssid": ssid,
+                                  "message": "" if ok else (msg or "the connection could not be established")}
                 log(f"wifi switch to {ssid!r}: " + ("ok" if ok else f"FAILED ({msg}); previous network restored"))
 
         threading.Thread(target=work, daemon=True).start()
@@ -471,6 +479,7 @@ class BridgeServer(ThreadingHTTPServer):
         self.bridge, self.token, self.verbose = bridge, token, verbose
         self.nm = nm or NM()
         self.wifi_lock = threading.Lock()
+        self.wifi_state = {"state": "idle", "ssid": "", "message": ""}
         self.wifi_delay = 1.0
         self.stopping = False
 

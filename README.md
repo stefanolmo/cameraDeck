@@ -167,6 +167,7 @@ as "out of range"). Select one and **Switch to this network**; a new secured net
 
 **Add network…** adds a network that is not in the list (a hidden one, or one out of range right now): network name, WPA/WPA2 password or open, "hidden" tick.
 **Save** only remembers it (the Pi joins it by itself when it is in range, nothing changes now); **Save and switch now** also makes the Pi join it (same warning as below).
+**Saving does not move the Pi**: NetworkManager never leaves a working network for another saved one, it uses the new one only when the current one is lost. To move now use *Save and switch now*, or select it in the list and press *Switch to this network*. After a switch request the window asks the Pi how it went for up to two minutes: if the Pi could not join (wrong password, out of range, WPA3-only) it says so with the reason and tells you the Pi is back on its previous network; after a success the Pi is simply unreachable until the PC joins the same network.
 Typing the name of a network that is already saved updates its password instead of duplicating it. Only open and WPA/WPA2-password networks (not WPA-Enterprise, not login pages).
 
 Switching drops the connection to the bridge: put the PC on the same network and press Connect again. If the Pi cannot join (wrong password, out of

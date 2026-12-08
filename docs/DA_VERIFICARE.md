@@ -64,6 +64,8 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] Reinserire il nome di una rete già salvata aggiorna la password senza creare un doppione (`NomeRete 1`)
 - [ ] Rete aperta (senza password) aggiunta e raggiunta
 - [ ] Il permesso su `nmcli` basta anche per `connection add` / `connection modify` (come per il cambio rete; altrimenti il messaggio d'errore compare nella finestra)
+- [ ] Cambio rete fallito: la finestra mostra il motivo ("The Pi could NOT join…") entro un paio di minuti, e il Pi risulta tornato sulla rete precedente. Il motivo è anche nel log: `journalctl -u cameradeck-bridge -n 30 --no-pager | grep wifi`
+- [ ] "Save" da solo non sposta il Pi (comportamento voluto di NetworkManager); il messaggio lo dice
 - [ ] Non coperto: reti WPA-Enterprise e WPA3-SAE (solo WPA/WPA2 con password e reti aperte)
 
 ## Interfaccia web (nuova)

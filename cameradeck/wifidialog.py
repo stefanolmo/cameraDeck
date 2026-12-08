@@ -6,6 +6,7 @@ All network calls run in short-lived threads: the bridge scans the radio for a f
 from __future__ import annotations
 
 import threading
+import time
 from typing import Callable
 
 from PySide6.QtCore import QRect, Qt, QTimer, Signal
@@ -19,6 +20,8 @@ from . import theme
 SIGNAL_ROLE = Qt.UserRole
 VISIBLE_ROLE = Qt.UserRole + 1
 REFRESH_MS = 10_000
+RESULT_POLL_S = 3.0              # after a switch request: how often the app asks the Pi how it went
+RESULT_WAIT_S = 120.0            # ... and for how long
 BARS = 4
 
 
@@ -136,6 +139,7 @@ class WifiDialog(QDialog):
     loaded = Signal(object)          # dict from the bridge
     load_failed = Signal(str)
     switched = Signal(str)           # ssid the bridge was told to join
+    switch_result = Signal(str, bool, str)    # ssid, joined?, message: what the Pi reported after a switch (it may take a minute)
     added = Signal(str, bool)        # ssid saved on the Pi, True if an existing saved network was updated
     add_failed = Signal(str)
 
@@ -195,6 +199,7 @@ class WifiDialog(QDialog):
         self.loaded.connect(self._on_loaded)
         self.load_failed.connect(self._on_failed)
         self.switched.connect(self._on_switched)
+        self.switch_result.connect(self._on_switch_result)
         self.added.connect(self._on_added)
         self.add_failed.connect(self._on_add_failed)
         self.add_btn.clicked.connect(self.add_network)
@@ -323,8 +328,37 @@ class WifiDialog(QDialog):
                 self.load_failed.emit(str(ex))
                 return
             self.switched.emit(ssid)
+            self._watch_result(ssid)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _watch_result(self, ssid: str) -> None:
+        """Runs in the worker thread after the switch request: ask the Pi how it went until it answers or the time is up.
+        A successful switch makes the Pi unreachable (the PC is still on the old network): that is simply waited out."""
+        end = time.monotonic() + RESULT_WAIT_S
+        while time.monotonic() < end and not self._closing:
+            time.sleep(RESULT_POLL_S)
+            try:
+                res = self._factory().wifi_result()
+            except Exception:
+                continue                                    # unreachable: probably moving to the new network
+            if res.get("ssid") == ssid and res.get("state") in ("done", "failed"):
+                self.switch_result.emit(ssid, res["state"] == "done", res.get("message", ""))
+                return
+
+    def _on_switch_result(self, ssid: str, ok: bool, msg: str) -> None:
+        if ok:
+            self.current.setText(f"The Pi joined <b>{ssid}</b>")
+            self.note.setText("Connect the PC to the same network, then press Connect in the main window.")
+            return
+        self._switched = self._busy = self._adding = False                  # the Pi is back on its old network: the list is valid again
+        self.add_btn.setEnabled(True)
+        self.refresh_btn.setEnabled(True)
+        self._timer.start()
+        self.refresh(rescan=False)
+        self.note.setText(f"The Pi could NOT join “{ssid}”: {msg}. It stayed on, or went back to, its previous network. "
+                          "Check the name and password, that the network is in range, and that it is WPA/WPA2 (not WPA3-only or "
+                          "enterprise).")
 
     # ---------------------------------------------------------------------------------------------- adding a network
     def _ask_new_network(self) -> dict | None:
@@ -358,8 +392,9 @@ class WifiDialog(QDialog):
         self._adding = False
         self.add_btn.setEnabled(True)
         self.refresh(rescan=False)
-        self.note.setText(f"{'Updated' if updated else 'Saved'} “{ssid}”. The Pi will join it by itself whenever it is in range "
-                          "and no better saved network is available.")
+        self.note.setText(f"{'Updated' if updated else 'Saved'} “{ssid}”. The Pi does NOT leave its current network for it: it will "
+                          "use it only when the current one is lost or out of range. To move now, select it and press "
+                          "“Switch to this network”.")
 
     def _on_add_failed(self, msg: str) -> None:
         self._adding = False
