@@ -195,7 +195,11 @@ The same page works on your home network and on the Pi's `CameraDeck-Setup` hots
   page can be used at the same time but they then share the camera's frames.
 * The page is a single self-contained file (no internet needed, nothing loaded from a CDN). Traffic is plain HTTP, protected only by the token: use it on networks you trust.
 * Try it without a camera: `cameradeck-server --sim --token test` and open `http://localhost:8080/`.
-* **Not yet tried with a real camera and a phone.** Verified with the simulator in desktop and phone-sized Chromium.
+* **On a phone (narrow screen) the page switches to a thumb layout:** the image on top, a bottom bar with the four exposure values (tap one to pick another from a list),
+  a big shutter, autofocus and live view on/off; the gear opens a sheet with tabs **Exposure** (− / + steppers), **Timelapse**, **Bracket**, **View** (grid, histogram, peaking,
+  tap to focus) and **Wi-Fi** (the Pi's networks with signal strength; switch network). A banner shows a running timelapse. (Bird watch is desktop-only.) The image is shown whole
+  (not cropped), so a portrait phone leaves bars above and below: turn the phone, or pinch to zoom.
+* **Not yet tried with a real camera and a phone.** Verified with the simulator in desktop-sized and phone-sized Chromium.
 
 
 ## Bird watch (desktop app only)

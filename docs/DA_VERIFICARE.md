@@ -104,6 +104,17 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [x] Foto di prova `tests/data/images.webp` (pettirosso): riconosciuto con 0,85; il ramo secco in alto a sinistra viene scambiato per un uccello con 0,64 (falso positivo). Per questo la certezza minima predefinita è 70 %
 - [ ] Falsi positivi su rami, foglie e ombre con la camera vera: se sono troppi, passare a un modello più grande (YOLOX-s, più preciso, più lento)
 
+## Nuova interfaccia (desktop e telefono)
+- [ ] Desktop: barra laterale, pannelli per funzione, striscia scatti, barra con valori grandi: tutto leggibile alla tua risoluzione e con il tema/font reali del tuo sistema (Noto Sans / DejaVu non sono garantiti)
+- [ ] Desktop: pannello "non collegata" e fascia d'errore con le tre cause (nessuna camera sul Pi, bridge non raggiungibile, token) e il pulsante Riprova
+- [ ] Desktop: la pagina Uccelli entra nella finestra alla tua altezza (altrimenti scorre); gli interruttori e i cursori si usano bene con il mouse
+- [ ] Modalità mirino (tasto V, Esc per uscire): a tutto schermo, i pannelli non coprono il soggetto, il menu dei valori di esposizione si apre sopra il pulsante, il tasto Spazio scatta, il clic sull'immagine mette a fuoco
+- [ ] Modalità mirino con due monitor / HiDPI: posizioni dei pannelli corrette dopo il cambio di dimensione
+- [ ] Telefono (iPhone): barra in basso, tocco sui valori, tasto di scatto, foglio impostazioni con le cinque schede; il foglio non sposta la pagina; la barra non finisce sotto la barra di Safari/Chrome
+- [ ] Telefono: scheda Wi-Fi: elenco, cambio di rete con password; l'elenco si vede solo con NetworkManager sul Pi (altrimenti messaggio d'errore)
+- [ ] Telefono in orizzontale: layout utilizzabile (la barra occupa 300 px: valutare)
+- [ ] L'immagine su telefono verticale è mostrata intera con bande nere: accettabile, o preferisci ritagliata a pieno schermo?
+
 ## Limiti noti (non risolvibili con questa libreria)
 - Wi-Fi diretto camera-PC (PTP/IP): la Z50II espone solo il trasferimento file, niente scatto né live view. La via wireless è il Pi.
 - `focusmode` (AF-S/AF-C) è in sola lettura via PTP: si imposta sulla camera.

@@ -208,3 +208,16 @@ def test_page_stream_uses_a_neutral_content_type_and_the_same_framing(srv):
     head = r.read(120)
     assert head.startswith(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ")      # the page's parser relies on this
     c.close()
+
+
+def test_phone_layout_elements_and_wide_layout_are_both_in_the_page():
+    """The page has the phone layer (bottom bar, settings sheet with tabs, pick list, Wi-Fi tab) and still the wide two-column layout."""
+    import os
+    html = open(os.path.join(os.path.dirname(__file__), "..", "cameradeck", "web", "index.html"), encoding="utf-8").read()
+    for ident in ("ph-shoot", "ph-af", "ph-live", "ph-gear", "chips", "tabs", "sheet-close", "pick", "pick-list", "wifi-list", "wifi-scan", "dim",
+                  "shoot", "af", "rows", "tl-go", "br-go", "live", "grid"):
+        assert f'id="{ident}"' in html, ident
+    for tab in ("exposure", "timelapse", "bracket", "view", "wifi"):
+        assert f'data-tab="{tab}"' in html
+    assert "/api/wifi/connect" in html and "@media(max-width:899px)" in html and "min-width:900px" in html
+    assert html.count("<canvas") == 1                                   # one live view for both layouts, never two streams
