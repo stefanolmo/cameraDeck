@@ -14,6 +14,10 @@ API (JSON unless noted; every request needs `Authorization: Bearer <token>` when
     POST /api/autofocus
     POST /api/liveview    {"on": bool}
     POST /api/focus       {"x", "y"}  touch autofocus, fractions 0..1 of the live view image
+    GET  /api/wifi        ?rescan=1 for a fresh radio scan -> {"current", "networks": [{"ssid", "signal" 0-100, "security",
+                          "known", "active", "visible"}]}   (needs NetworkManager)
+    POST /api/wifi/connect {"ssid", "password"?}  answers at once, then (1 s later) switches this machine to that network:
+                          the connection to the bridge drops and the client must join the same network
 
 One lock serialises all camera access (libgphoto2 is not thread-safe). If the camera disappears (cable pulled, camera
 off) the next request reconnects. Errors come back as HTTP 502 with {"error": "..."}.
@@ -30,10 +34,13 @@ import sys
 import subprocess
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
+from urllib.parse import urlsplit
 
 from .backend import CameraBackend, CameraError, CameraLost
+from .wifisetup import NM, switch_network
 
 API_VERSION = 1
 MAX_BODY = 64 * 1024
@@ -234,6 +241,45 @@ class _Handler(BaseHTTPRequestHandler):
         detail = self.server.bridge.call(lambda c: c.focus_at(x, y))
         self._json({"ok": True, "detail": detail or ""})
 
+    def _nm(self):
+        nm = self.server.nm
+        if not nm.available():
+            raise CameraError("this machine has no NetworkManager (nmcli): its Wi-Fi cannot be managed from here")
+        return nm
+
+    def _get_api_wifi(self, _):
+        nm = self._nm()
+        fresh = "rescan=1" in urlsplit(self.path).query
+        nets = nm.scan("yes" if fresh else "auto")
+        known = nm.known_ssids()
+        rows = [{"ssid": n.ssid, "signal": n.signal, "security": n.security, "known": n.ssid in known,
+                 "active": n.active, "visible": True} for n in nets]
+        seen = {n.ssid for n in nets}
+        rows += [{"ssid": s, "signal": 0, "security": "", "known": True, "active": False, "visible": False}
+                 for s in sorted(set(known) - seen)]                       # saved but out of range
+        current = next((r["ssid"] for r in rows if r["active"]), "") or wifi_name()
+        self._json({"current": current, "networks": rows})
+
+    def _post_api_wifi_connect(self, body):
+        nm = self._nm()
+        ssid, password = str(body["ssid"]), str(body.get("password", ""))
+        if not ssid or len(ssid.encode()) > 32:
+            raise ValueError("invalid network name")
+        if password and not 8 <= len(password) <= 63:
+            raise ValueError("a Wi-Fi password must be 8-63 characters")
+        srv = self.server
+        known = ssid in nm.known_ssids()
+
+        def work():
+            with srv.wifi_lock:
+                time.sleep(srv.wifi_delay)                    # let this answer reach the client before the link goes away
+                visible = {n.ssid for n in nm.scan("auto")}
+                ok, msg = switch_network(nm, ssid, password, visible)
+                log(f"wifi switch to {ssid!r}: " + ("ok" if ok else f"FAILED ({msg}); previous network restored"))
+
+        threading.Thread(target=work, daemon=True).start()
+        self._json({"ok": True, "known": known})
+
     def _post_api_liveview(self, body):
         on = bool(body["on"])
         self.server.bridge.call(lambda c: c.set_live_view(on))
@@ -244,9 +290,12 @@ class BridgeServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, addr, bridge: Bridge, token: str = "", verbose: bool = False):
+    def __init__(self, addr, bridge: Bridge, token: str = "", verbose: bool = False, nm=None):
         super().__init__(addr, _Handler)
         self.bridge, self.token, self.verbose = bridge, token, verbose
+        self.nm = nm or NM()
+        self.wifi_lock = threading.Lock()
+        self.wifi_delay = 1.0
 
 
 def main(argv=None) -> int:

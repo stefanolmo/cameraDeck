@@ -20,6 +20,8 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -55,9 +57,13 @@ def split_t(line: str) -> list[str]:
     return out
 
 
+def unescape_t(s: str) -> str:
+    return "".join(split_t(s.replace(":", "\\:")))      # undo nmcli's backslash escapes inside a single value
+
+
 class Network:
-    def __init__(self, ssid: str, signal: int = 0, security: str = ""):
-        self.ssid, self.signal, self.security = ssid, signal, security
+    def __init__(self, ssid: str, signal: int = 0, security: str = "", active: bool = False):
+        self.ssid, self.signal, self.security, self.active = ssid, signal, security, active
 
     @property
     def open(self) -> bool:
@@ -70,14 +76,26 @@ class NM:
     def __init__(self, ifname: str = ""):
         self.ifname = ifname
 
-    def run(self, *args: str, timeout: float = 30.0) -> tuple[int, str]:
+    def run(self, *args: str, timeout: float = 30.0, sudo: bool = False) -> tuple[int, str]:
+        cmd = ["sudo", "-n", "nmcli", *args] if sudo else ["nmcli", *args]
         try:
-            p = subprocess.run(["nmcli", *args], capture_output=True, text=True, timeout=timeout)
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             return 124, "timeout"
         except OSError as e:
             return 127, str(e)
         return p.returncode, (p.stdout if p.returncode == 0 else (p.stderr or p.stdout)).strip()
+
+    def run_priv(self, *args: str, timeout: float = 30.0) -> tuple[int, str]:
+        """For commands that change connections. A service user without the polkit right is retried through `sudo -n`
+        (the installer adds a sudoers rule for nmcli); root and users that polkit already allows never need it."""
+        rc, out = self.run(*args, timeout=timeout)
+        if rc != 0 and os.geteuid() != 0 and any(w in out.lower() for w in ("privilege", "not authorized", "permission")):
+            return self.run(*args, timeout=timeout, sudo=True)
+        return rc, out
+
+    def available(self) -> bool:
+        return shutil.which("nmcli") is not None
 
     def wifi_device(self) -> str:
         if self.ifname:
@@ -107,18 +125,44 @@ class NM:
                 names.add(parts[0])
         return names
 
-    def scan(self) -> list[Network]:
-        rc, out = self.run("-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", self.wifi_device(),
-                           "--rescan", "yes", timeout=40)
+    def scan(self, rescan: str = "yes") -> list[Network]:
+        """Visible networks, strongest first. rescan: 'yes' = new radio scan (a few seconds), 'auto' = NetworkManager's
+        cached list (instant, may be some seconds old)."""
+        rc, out = self.run("-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "ifname", self.wifi_device(),
+                           "--rescan", rescan, timeout=40)
         best: dict[str, Network] = {}
         for line in out.splitlines():
             parts = split_t(line)
-            if len(parts) < 3 or not parts[0]:
+            if len(parts) < 4 or not parts[1]:
                 continue
-            sig = int(parts[1]) if parts[1].isdigit() else 0
-            if parts[0] not in best or sig > best[parts[0]].signal:
-                best[parts[0]] = Network(parts[0], sig, parts[2])
-        return sorted(best.values(), key=lambda n: -n.signal)
+            sig = int(parts[2]) if parts[2].isdigit() else 0
+            active = parts[0].strip() == "*"
+            cur = best.get(parts[1])
+            if cur is None or sig > cur.signal or active:
+                best[parts[1]] = Network(parts[1], sig, parts[3], active or (cur is not None and cur.active))
+        return sorted(best.values(), key=lambda n: (not n.active, -n.signal))
+
+    def known_ssids(self) -> dict[str, str]:
+        """SSID -> profile name for every saved Wi-Fi network (the hotspot profile excluded)."""
+        out: dict[str, str] = {}
+        for name in sorted(self.wifi_profiles()):
+            rc, text = self.run("-t", "-f", "802-11-wireless.ssid", "connection", "show", "id", name)
+            ssid = unescape_t(text.partition(":")[2]) if rc == 0 else ""
+            if ssid and (ssid not in out or name == ssid):
+                out[ssid] = name
+        return out
+
+    def active_wifi_profile(self) -> str:
+        rc, text = self.run("-t", "-f", "NAME,TYPE", "connection", "show", "--active")
+        for line in text.splitlines():
+            parts = split_t(line)
+            if len(parts) >= 2 and parts[1] == "802-11-wireless" and parts[0] != AP_NAME:
+                return parts[0]
+        return ""
+
+    def up(self, profile: str) -> tuple[bool, str]:
+        rc, out = self.run_priv("connection", "up", "id", profile, "ifname", self.wifi_device(), timeout=60)
+        return rc == 0, out
 
     def start_ap(self, password: str) -> bool:
         dev = self.wifi_device()
@@ -143,11 +187,11 @@ class NM:
             args += ["password", password]
         if hidden:
             args += ["hidden", "yes"]
-        rc, out = self.run(*args, timeout=60)
+        rc, out = self.run_priv(*args, timeout=60)
         return rc == 0, out
 
     def forget(self, name: str) -> None:
-        self.run("connection", "delete", "id", name)
+        self.run_priv("connection", "delete", "id", name)
 
     def stations(self) -> int:
         """Devices currently connected to the hotspot (0 if it cannot be told)."""
@@ -156,6 +200,25 @@ class NM:
         except (OSError, subprocess.TimeoutExpired):
             return 0
         return p.stdout.count("Station ") if p.returncode == 0 else 0
+
+
+def switch_network(nm, ssid: str, password: str = "", visible: set[str] | None = None) -> tuple[bool, str]:
+    """Move the Wi-Fi to `ssid`. A saved network is simply brought up; a new one is joined with `password` (hidden if it is
+    not in `visible`). If the switch fails the half-made profile is removed and the previous network is brought back, so a
+    wrong password does not strand the Pi."""
+    prev = nm.active_wifi_profile()
+    known = nm.known_ssids()
+    if ssid in known and not password:
+        ok, msg = nm.up(known[ssid])
+    else:
+        before = nm.wifi_profiles()
+        ok, msg = nm.join(ssid, password, hidden=ssid not in (visible or set()))
+        if not ok:
+            for name in nm.wifi_profiles() - before:
+                nm.forget(name)
+    if not ok and prev:
+        nm.up(prev)
+    return ok, msg
 
 
 # ------------------------------------------------------------------------------------------------------- the page

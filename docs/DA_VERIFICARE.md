@@ -1,0 +1,57 @@
+# Da verificare sull'hardware reale
+
+Aggiornato al 2026-12-08. Tutto quello che sta sotto è scritto e superato dai test automatici (simulatore, `nmcli` e libgphoto2 finti),
+ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esito quando lo provi.
+
+## Già confermato sull'hardware
+- [x] Controllo via USB (live view, scatto, impostazioni)
+- [x] Bridge sul Raspberry Pi, installazione, token
+- [x] Velocità del live view via Wi-Fi attraverso il bridge: ottima
+- [x] Riconnessione dopo spegnimento/scollegamento della camera
+- [x] Click sull'immagine per l'autofocus (dopo la correzione della griglia 6000x4000)
+- [x] Hotspot `CameraDeck-Setup` e cambio di rete dalla pagina web
+- [x] RAW + JPEG: dopo il riavvio del servizio lo scatto funziona
+
+## Scatto e qualità
+- [ ] RAW + JPEG con download: sul PC arriva il `.JPG` (non il `.NEF`)? Sulla scheda ci sono tutti e due i file?
+- [ ] RAW + JPEG: quanto tempo in più impiega lo scatto (attesa del JPEG fino a 8 s)? Pesa nel timelapse?
+- [ ] Tutte e sette le voci del menu Qualità dell'app producono sulla camera quella giusta (Basic, Normal, Fine, RAW, RAW+Basic, RAW+Normal, RAW+Fine)
+- [ ] Solo RAW con download attivo: il file non viene scritto sulla scheda (target "Internal RAM"). **Rischio:** se il download fallisce la foto è persa. Valutare l'opzione "PC + scheda"
+- [ ] Le qualità con stella (★) della camera non sono raggiungibili dalla libreria: confermare che non servano
+- [ ] Bracketing e timelapse in RAW via Wi-Fi: tempi di trasferimento reali (un NEF pesa 25-30 MB)
+
+## Autofocus
+- [ ] Il riquadro dell'app e quello sul display della camera coincidono per click ai quattro angoli e al centro (la griglia 6000x4000 è una stima a occhio; il JPEG di anteprima potrebbe avere un rapporto d'aspetto diverso dal 3:2 della griglia)
+- [ ] Con area AF su Auto/Ampia il click viene ignorato dalla camera? (serve Punto singolo)
+- [ ] AF su soggetto in movimento: l'AF-S non segue, la camera non espone AF-C da remoto
+
+## Focus peaking
+- [ ] Le soglie (ripidità 0,5, contrasto minimo 22) su JPEG reali: macchie rosse da rumore ad ISO alto? Troppo severo/largo?
+- [ ] Costo CPU del peaking a 960 px sul PC reale (misurato ~19 ms su macchina di sviluppo)
+
+## Wi-Fi del Raspberry Pi
+- [ ] **Hotspot non visibile nell'altro posto:** causa ignota. Alla prossima occasione: `journalctl -u cameradeck-wifi-setup -b --no-pager | tail -40` (o `-b -1` dopo un riavvio)
+- [ ] Password sbagliata nella pagina: l'hotspot torna da solo dopo circa un minuto e la pagina mostra l'errore
+- [ ] La pagina di setup si apre da sola sull'iPhone (portale captive, redirect DNS `address=/#/10.42.0.1`)? Altrimenti `http://10.42.0.1/`
+- [ ] Reinserire una rete già nota crea un profilo doppio (`NomeRete 1`)? Innocuo, ma da controllare con `nmcli connection show`
+- [ ] Le reti vecchie restano salvate dopo un cambio (il codice non le cancella; verificare con `nmcli connection show`)
+- [ ] Dopo il cambio di rete il nome `cameraserver.local` si risolve dal PC (mDNS) o serve l'IP?
+- [ ] CPU del servizio `cameradeck-wifi-setup`: 21,9 s in 17 min con controllo ogni 3 s è troppo per un 3A+; portare il controllo a ~10 s da online
+- [ ] Blackout: con router spento al riavvio il Pi riprova le reti note ogni 5 minuti senza visitatori
+- [ ] Il nome della Wi-Fi mostrato in alto nell'app corrisponde alla rete reale; si aggiorna solo alla connessione (non durante la sessione)
+- [ ] Istruzioni `nmcli` dell'hotspot permanente nel README (modalità precedente): mai provate
+
+## Errori e messaggi
+- [ ] Camera scollegata dal Pi: l'app mostra `the bridge answers, but it has no camera: no camera found on USB…`? (coperti i codici -105 e -52 di libgphoto2; la tua versione potrebbe usarne un altro)
+- [ ] Un errore di scatto indica il passo (`capture failed at shutter release` oppure `at download`)
+
+## Finestra Wi-Fi dell'app (nuova)
+- [ ] Il pulsante in barra apre la finestra con le reti visibili e la potenza del segnale
+- [ ] Cambio verso una rete già nota e verso una nuova con password
+- [ ] Il Pi esce davvero dalla rete corrente e il PC lo ritrova dopo essersi spostato sulla stessa rete
+- [ ] Il permesso di `nmcli` per l'utente del servizio (gruppo `netdev`) è sufficiente per cambiare rete dal bridge
+
+## Limiti noti (non risolvibili con questa libreria)
+- Wi-Fi diretto camera-PC (PTP/IP): la Z50II espone solo il trasferimento file, niente scatto né live view. La via wireless è il Pi.
+- `focusmode` (AF-S/AF-C) è in sola lettura via PTP: si imposta sulla camera.
+- libgphoto2 del Pi è vecchia: non conosce la Z50II (usa il driver PTP generico) e sbaglia i nomi della qualità; la tabella di correzione è nel codice.

@@ -98,6 +98,11 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.address)
         self._token_action = tb.addWidget(self.token)
         tb.addWidget(self.connect_btn)
+        self.wifi_btn = QToolButton()
+        self.wifi_btn.setIcon(icon("wifi"))
+        self.wifi_btn.setToolTip("Wi-Fi networks seen by the Raspberry Pi, with signal strength; switch the Pi to another one")
+        self._wifi_action = tb.addWidget(self.wifi_btn)
+        self._wifi_dialog = None
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
@@ -313,6 +318,7 @@ class MainWindow(QMainWindow):
         c.message.connect(self._on_message)
         c.fps.connect(lambda f: setattr(self.view, "fps", f))
         self.connect_btn.clicked.connect(self.toggle_connection)
+        self.wifi_btn.clicked.connect(self.open_wifi_window)
         self.source_combo.currentIndexChanged.connect(self._on_source_changed)
         self.shoot_btn.clicked.connect(self.shoot)
         self.af_btn.clicked.connect(self.autofocus)
@@ -385,6 +391,22 @@ class MainWindow(QMainWindow):
             return lambda: RemoteCamera(addr, tok)
         from .gphoto import GPhotoCamera
         return lambda: GPhotoCamera(addr if src == "wifi" else "")
+
+    def open_wifi_window(self) -> None:
+        """The Pi's Wi-Fi window (its own dialog, not a panel). Uses the address and token currently in the toolbar."""
+        from .remote import RemoteCamera
+        from .wifidialog import WifiDialog
+        addr = self.address.text().strip()
+        if self._wifi_dialog is None:
+            self._wifi_dialog = WifiDialog(lambda: RemoteCamera(self.address.text().strip(), self.token.text().strip()), self)
+            self._wifi_dialog.switched.connect(lambda s: self.console.append(
+                f"asked the Pi to switch Wi-Fi to \"{s}\": connect the PC to the same network and press Connect again", "msg"))
+        if not addr:
+            QMessageBox.information(self, "Wi-Fi", "Enter the bridge address first.")
+            return
+        self._wifi_dialog.show()
+        self._wifi_dialog.raise_()
+        self._wifi_dialog.activateWindow()
 
     def toggle_connection(self) -> None:
         if self.connecting:
@@ -628,6 +650,7 @@ class MainWindow(QMainWindow):
         self.address.setEnabled(net and not ok and not self.connecting)
         self.token.setEnabled(src == "bridge" and not ok and not self.connecting)
         self._token_action.setVisible(src == "bridge")
+        self._wifi_action.setVisible(src == "bridge")
         self.source_combo.setEnabled(not ok and not self.connecting)
         self.connect_btn.setText(" Disconnect" if ok else (" Connecting…" if self.connecting else " Connect"))
         self.connect_btn.setEnabled(not self.connecting)

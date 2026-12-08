@@ -155,12 +155,17 @@ def _layers(p, c): _poly(p, [(12, 4), (21, 9), (12, 14), (3, 9)], True); _poly(p
 def _fit(p, c): _poly(p, [(4, 9), (4, 4), (9, 4)]); _poly(p, [(15, 4), (20, 4), (20, 9)]); _poly(p, [(20, 15), (20, 20), (15, 20)]); _poly(p, [(9, 20), (4, 20), (4, 15)])
 def _save(p, c): _poly(p, [(5, 4), (17, 4), (20, 7), (20, 20), (5, 20)], True); _poly(p, [(8, 4), (8, 9), (16, 9), (16, 4)]); _poly(p, [(8, 20), (8, 14), (16, 14), (16, 20)])
 def _reload(p, c): p.drawArc(QRectF(4, 4, 16, 16), 30 * 16, 300 * 16); _poly(p, [(17.5, 1.5), (20, 7), (14.5, 7.5)], True, c)
+def _wifi(p, c):
+    p.drawArc(QRectF(8, 15, 8, 8), 45 * 16, 90 * 16)
+    p.drawArc(QRectF(4, 11, 16, 16), 45 * 16, 90 * 16)
+    p.drawArc(QRectF(0, 7, 24, 24), 45 * 16, 90 * 16)
+    p.drawPoint(QPointF(12, 19.5))
 def _minus(p, c): _poly(p, [(6, 12), (18, 12)])
 def _plus(p, c): _poly(p, [(6, 12), (18, 12)]); _poly(p, [(12, 6), (12, 18)])
 
 
 _FUNCS = {n[1:]: f for n, f in globals().items() if n.startswith("_") and callable(f) and n[1:] in (
-    "play stop shutter camera eye target clock folder plug grid layers fit save reload minus plus").split()}
+    "play stop shutter camera eye target clock folder plug grid layers fit save reload minus plus wifi").split()}
 
 
 def icon(name: str, color: str = TEXT) -> QIcon:

@@ -156,3 +156,16 @@ With the camera set to RAW + JPEG and *Download pictures to this computer* on, b
 copied to the computer; the RAW stays on the card (the JPEG stays there too, nothing is ever deleted). With RAW only, the RAW is downloaded and,
 as before, **not** written to the card. Needs a card in the camera. If the JPEG cannot be found on the card within 8 s the file the camera
 reported (the RAW) is downloaded instead. Not yet tried on a real Z50II.
+
+
+## Switching the Pi's Wi-Fi from the app
+
+With the *Raspberry Pi bridge* source a **Wi-Fi** button appears in the toolbar. It opens a separate window listing the networks the Pi sees, with a
+signal bar and percentage (green ≥ 60, amber ≥ 35, red below), which one it is on, and which are saved (saved networks out of range are listed
+as "out of range"). Select one and **Switch to this network**; a new secured network asks for its password. The list refreshes by itself every
+10 s from NetworkManager's cache; **Scan** asks for a fresh radio scan.
+
+Switching drops the connection to the bridge: put the PC on the same network and press Connect again. If the Pi cannot join (wrong password, out of
+range) it removes the half-made profile and returns to the previous network. If it ends up with no network at all, `CameraDeck-Setup` opens.
+The password you type travels over the bridge's plain HTTP (protected only by the token): use it on a network you trust.
+Needs NetworkManager on the Pi; `install-pi.sh` adds a sudoers rule limited to `nmcli` for the service user. **Not yet tried on a real Pi.**

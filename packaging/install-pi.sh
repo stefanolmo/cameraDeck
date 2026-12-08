@@ -62,6 +62,10 @@ sleep 2
 systemctl --no-pager --lines=6 status cameradeck-bridge.service || true
 
 if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then
+    echo "==> Let the bridge (user '$RUN_USER') switch Wi-Fi from the app (nmcli through sudo, only that command)"
+    echo "$RUN_USER ALL=(root) NOPASSWD: /usr/bin/nmcli" | sudo tee /etc/sudoers.d/cameradeck-nmcli >/dev/null
+    sudo chmod 440 /etc/sudoers.d/cameradeck-nmcli
+    sudo visudo -cf /etc/sudoers.d/cameradeck-nmcli >/dev/null || { sudo rm -f /etc/sudoers.d/cameradeck-nmcli; echo "sudoers rule rejected and removed"; }
     echo "==> Wi-Fi setup hotspot (when no known network is found the Pi opens 'CameraDeck-Setup')"
     if [ ! -s /etc/cameradeck/setup-password ]; then
         openssl rand -hex 5 | sudo tee /etc/cameradeck/setup-password >/dev/null      # 10 characters, typed once on the phone

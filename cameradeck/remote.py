@@ -124,6 +124,13 @@ class RemoteCamera(CameraBackend):
     def focus_at(self, x: float, y: float) -> str | None:
         return self._json("POST", "/api/focus", {"x": x, "y": y}, timeout=20.0).get("detail") or None
 
+    # ---- the bridge machine's Wi-Fi (not part of CameraBackend; used by the Wi-Fi window)
+    def wifi_list(self, rescan: bool = False) -> dict:
+        return self._json("GET", "/api/wifi" + ("?rescan=1" if rescan else ""), timeout=45.0)
+
+    def wifi_connect(self, ssid: str, password: str = "") -> dict:
+        return self._json("POST", "/api/wifi/connect", {"ssid": ssid, "password": password}, timeout=15.0)
+
     def capture(self, dest_dir: str | None) -> str | None:
         resp, data = self._request("POST", "/api/capture", {"download": dest_dir is not None}, timeout=120.0, retry=False)
         if dest_dir is None:
