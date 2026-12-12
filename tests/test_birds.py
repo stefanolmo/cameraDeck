@@ -6,7 +6,7 @@ import time
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -331,47 +331,135 @@ def win(tmp_path, monkeypatch):
 played: list = []
 
 
+def _fake_camera(win, calls, delay_ms=0):
+    """Records focus_at / capture; a capture 'finishes' after `delay_ms`, as the controller would report it."""
+    def cap(dest):
+        calls.append(("capture", dest))
+        QTimer.singleShot(delay_ms, lambda: win.cam.captured.emit(""))
+    win.cam.capture = cap
+    win.cam.focus_at = lambda x, y: calls.append(("focus_at", round(x, 2), round(y, 2)))
+    win.cam.autofocus = lambda: calls.append("autofocus")
+
+
 def test_bird_chain_saves_picture_sounds_focuses_and_shoots_without_downloading(win, tmp_path):
     cam_calls = []
-    win.cam.autofocus = lambda: cam_calls.append("af")
-    win.cam.capture = lambda dest: cam_calls.append(("capture", dest))
+    _fake_camera(win, cam_calls)
     win.download_chk.setChecked(False)                          # the camera's pictures stay on the card...
     win.bird_cool.setValue(2)
     win.bird_chk.setChecked(True)
     assert win.live_btn.isChecked()                             # detection switches the live view on
     assert pump(lambda: win.bird_count >= 1, timeout=10)
-    assert pump(lambda: played != [] and cam_calls != [])
+    assert pump(lambda: played != [] and len(cam_calls) >= 2)
     pics = sorted(os.listdir(tmp_path / "birds"))
     assert pics and pics[0].startswith("bird_") and pics[0].endswith(".jpg")      # ...but the detection picture is always saved
     assert QImage(str(tmp_path / "birds" / pics[0])).width() == 960
-    assert cam_calls[0] == "af" and cam_calls[1] == ("capture", None)             # focus first, then the shot, kept on the card
+    assert cam_calls[0] == ("focus_at", 0.45, 0.5) and cam_calls[1] == ("capture", None)   # focus at the box centre, then the shot, kept on the card
     assert not os.path.exists(tmp_path / "pics")                                  # nothing was downloaded
     assert "bird detected" in win.console.log.toPlainText() and "Last bird" in win.bird_status.text()
     win.bird_chk.setChecked(False)
     assert not win.birds.running
 
 
+def test_autofocus_on_the_bird_refocuses_before_every_picture_of_a_series(win):
+    calls = []
+    _fake_camera(win, calls)
+    win.bird_sound_chk.setChecked(False)
+    win.bird_shots.setValue(3)
+    win.bird_cool.setValue(600)
+    win.bird_chk.setChecked(True)
+    assert pump(lambda: sum(1 for c in calls if c[0] == "capture") == 3, timeout=10)
+    kinds = [c[0] for c in calls[:6]]
+    assert kinds == ["focus_at", "capture"] * 3                                    # focus, shot, focus, shot, focus, shot
+    assert not [c for c in calls if c == "autofocus"] and win._bird_series == 0
+
+
+class MovingDetector:
+    """A bird that walks to the right: its box centre moves a bit on every analysed frame."""
+    def __init__(self):
+        self.n = 0
+
+    def detect(self, rgb, conf=0.4):
+        self.n += 1
+        x = min(0.8, 0.2 + 0.1 * self.n)
+        return [Detection(x - 0.1, 0.4, x + 0.1, 0.6, 0.9)]
+
+
+def test_each_picture_is_focused_on_where_the_bird_is_now(win):
+    win._bird_factory = lambda: MovingDetector()
+    calls = []
+    _fake_camera(win, calls, delay_ms=400)                    # a real shot takes far longer than one analysis (1/6 s)
+    win.bird_sound_chk.setChecked(False)
+    win.bird_shots.setValue(3)
+    win.bird_cool.setValue(600)
+    win.bird_chk.setChecked(True)
+    assert pump(lambda: sum(1 for c in calls if c[0] == "capture") == 3, timeout=15)
+    xs = [c[1] for c in calls if c[0] == "focus_at"]
+    assert len(xs) == 3 and xs == sorted(xs) and len(set(xs)) == 3                 # three different points, following the bird
+    win.bird_chk.setChecked(False)
+
+
 def test_bird_options_are_respected(win):
     calls = []
-    win.cam.autofocus = lambda: calls.append("af")
-    win.cam.focus_at = lambda x, y: calls.append(("focus_at", round(x, 2), round(y, 2)))
-    win.cam.capture = lambda dest: calls.append(("capture", dest))
+    _fake_camera(win, calls)
     win.bird_sound_chk.setChecked(False)
     win.bird_shoot_chk.setChecked(True)
     win.bird_shots.setValue(3)
-    win.bird_focus.setCurrentIndex(win.bird_focus.findData("head"))
+    win.bird_af_chk.setChecked(False)                          # hands off the focus
     win.bird_cool.setValue(60)
     win.bird_chk.setChecked(True)
-    assert pump(lambda: len(calls) >= 4, timeout=10)
-    assert calls[0] == ("focus_at", 0.45, 0.4)                 # head estimate: upper quarter of the fake box (0.3..0.6, 0.3..0.7)
-    assert calls[1:4] == [("capture", win._dest())] * 3 and not played
+    assert pump(lambda: len(calls) >= 3, timeout=10)
+    assert calls[:3] == [("capture", win._dest())] * 3 and not played and not [c for c in calls if c[0] == "focus_at"]
     win.bird_chk.setChecked(False)
     calls.clear()
-    win.bird_focus.setCurrentIndex(win.bird_focus.findData("off"))
-    win.bird_shoot_chk.setChecked(False)
+    win.bird_af_chk.setChecked(True)
+    win.bird_shoot_chk.setChecked(False)                       # focus only
+    win.bird_chk.setChecked(True)
+    assert pump(lambda: any(c[0] == "focus_at" for c in calls), timeout=10) and not [c for c in calls if c[0] == "capture"]
+    win.bird_chk.setChecked(False)
+    calls.clear()
+    win.bird_af_chk.setChecked(False)
     win.bird_sound_chk.setChecked(True)
     win.bird_chk.setChecked(True)
     assert pump(lambda: played != [], timeout=10) and calls == []   # sound only: no focus, no shot
+
+
+def test_with_autofocus_off_the_user_chooses_the_focus_by_clicking_and_it_stays_marked(win):
+    calls = []
+    _fake_camera(win, calls)
+    win.bird_af_chk.setChecked(False)
+    win.bird_sound_chk.setChecked(False)
+    win.bird_shots.setValue(2)
+    win.bird_cool.setValue(600)
+    win.bird_chk.setChecked(True)
+    assert win.view.focus_pin is None
+    win.view.clicked.emit(0.3, 0.7)                            # the user picks the focus point while the watch runs
+    assert win.view.focus_pin == (0.3, 0.7) and ("focus_at", 0.3, 0.7) in calls
+    assert pump(lambda: sum(1 for c in calls if c[0] == "capture") == 2, timeout=10)
+    assert [c for c in calls if c[0] == "focus_at"] == [("focus_at", 0.3, 0.7)]      # the program added no focus of its own
+    win.bird_af_chk.setChecked(True)                           # automatic again: the manual marker goes away
+    assert win.view.focus_pin is None
+    win.bird_af_chk.setChecked(False)
+    win.view.clicked.emit(0.5, 0.5)
+    assert win.view.focus_pin == (0.5, 0.5)
+    win.bird_chk.setChecked(False)
+    assert win.view.focus_pin is None
+    win.view.clicked.emit(0.5, 0.5)                            # watch off: an ordinary click-to-focus, no marker kept
+    assert win.view.focus_pin is None
+
+
+def test_a_series_is_cancelled_when_the_watch_stops_or_the_camera_goes(win):
+    calls = []
+    win.cam.focus_at = lambda x, y: calls.append("focus")
+    win.cam.capture = lambda dest: calls.append("capture")                         # never reports back: the series waits
+    win.bird_sound_chk.setChecked(False)
+    win.bird_shots.setValue(5)
+    win.bird_cool.setValue(600)
+    win.bird_chk.setChecked(True)
+    assert pump(lambda: win._bird_wait, timeout=10)
+    win.bird_chk.setChecked(False)
+    assert win._bird_series == 0 and not win._bird_wait
+    win.cam.captured.emit("")
+    assert pump(lambda: False, timeout=0.3) or calls.count("capture") == 1          # nothing more is shot after cancelling
 
 
 def test_busy_camera_skips_focus_and_shot_but_still_saves_the_picture(win, tmp_path):
@@ -402,13 +490,13 @@ def test_bird_preferences_persist(tmp_path):
     w = MainWindow(qs)
     w.bird_conf.setValue(65)
     w.bird_cool.setValue(45)
-    w.bird_focus.setCurrentIndex(w.bird_focus.findData("center"))
+    w.bird_af_chk.setChecked(False)
     w.bird_shots.setValue(4)
     w.bird_dir = str(tmp_path / "mybirds")
     w._save_prefs()
     w.close()
     w2 = MainWindow(QSettings(str(tmp_path / "p.ini"), QSettings.IniFormat))
-    assert (w2.bird_conf.value(), w2.bird_cool.value(), w2.bird_focus.currentData(), w2.bird_shots.value()) == (65, 45, "center", 4)
+    assert (w2.bird_conf.value(), w2.bird_cool.value(), w2.bird_af_chk.isChecked(), w2.bird_shots.value()) == (65, 45, False, 4)
     assert w2.bird_dir == str(tmp_path / "mybirds") and str(tmp_path / "mybirds") in w2.bird_dir_label.text()
     w2.close()
 
@@ -487,3 +575,18 @@ def test_bird_watch_holds_the_computer_awake_only_while_it_runs(win, monkeypatch
     win.toggle_connection()                                     # disconnecting turns the watch (and the guard) off
     assert pump(lambda: events[-1] == "release")                # wait for the GUI to handle the disconnect, not just the worker
     win.bird_chk.setChecked(False)
+
+
+def test_old_preferences_with_the_focus_combo_are_understood(tmp_path):
+    qs = QSettings(str(tmp_path / "old.ini"), QSettings.IniFormat)
+    qs.setValue("bird_focus", "off")                           # older versions: "do not focus"
+    qs.sync()
+    w = MainWindow(QSettings(str(tmp_path / "old.ini"), QSettings.IniFormat))
+    assert not w.bird_af_chk.isChecked()
+    w.close()
+    qs2 = QSettings(str(tmp_path / "old2.ini"), QSettings.IniFormat)
+    qs2.setValue("bird_focus", "head")                         # any other old choice meant "focus automatically"
+    qs2.sync()
+    w2 = MainWindow(QSettings(str(tmp_path / "old2.ini"), QSettings.IniFormat))
+    assert w2.bird_af_chk.isChecked()
+    w2.close()

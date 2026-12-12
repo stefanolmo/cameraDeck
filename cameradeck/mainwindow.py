@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import time
 
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QImage, QKeySequence, QPixmap
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBo
 from . import __version__
 from . import sound
 from .backend import CameraInfo, Setting, parse_shutter
-from .birds import YoloxDetector, default_model_path, focus_point
+from .birds import YoloxDetector, default_model_path
 from .birdwatch import BirdConfig, BirdWatcher, ModelDownloader, save_detection
 from .sleepguard import SleepGuard
 from .viewfinder import Viewfinder
@@ -31,8 +32,6 @@ DEFAULT_BRIDGE = "raspberrypi.local:8080"
 NAV = [("capture", "Capture", "camera"), ("exposure", "Exposure", "sliders"), ("timelapse", "Timelapse", "clock"),
        ("bracket", "Bracketing", "layers"), ("birds", "Birds", "bird")]          # sidebar: one page of controls each
 NEEDS_CAMERA = ("exposure", "timelapse", "bracket", "birds")
-BIRD_FOCUS = [("Do not focus", "off"), ("Camera decides (its bird / eye detection)", "camera"),
-              ("Centre of the bird", "center"), ("Upper part of the box (rough guess)", "head")]
 ROWS = [("shutter", "Shutter"), ("aperture", "Aperture"), ("iso", "ISO"), ("expcomp", "Exp. comp."),
         ("wb", "White balance"), ("quality", "Quality"), ("focusmode", "Focus mode"), ("program", "Mode")]
 
@@ -73,6 +72,10 @@ class MainWindow(QMainWindow):
         self._sim_factory = None                      # tests can inject a custom simulator here
         self._bird_factory = None                     # tests can inject a fake bird detector here
         self.bird_count = 0
+        self._bird_latest: tuple[float, object] | None = None    # (time, best detection) of the latest analysed frame with a bird
+        self._bird_series = 0                         # pictures still to take in the current detection (refocusing before each)
+        self._bird_wait = False                       # a picture of the series is in flight
+        self._bird_seed = None                        # the detection that started the series
         self._last_reason = ""                        # why the last connection attempt failed (shown in place of the live view)
         self._empty_key = None
         self.sleep_guard = SleepGuard()               # keeps the computer awake while the bird watch is on
@@ -488,21 +491,17 @@ class MainWindow(QMainWindow):
         r.addWidget(self.bird_sound_test)
         act.body.addLayout(r)
         self.bird_sound_file = ""
-        self.bird_focus = QComboBox()
-        for label, data in BIRD_FOCUS:
-            self.bird_focus.addItem(label, data)
-        self.bird_focus.setCurrentIndex(1)
-        self.bird_focus.setToolTip(
-            "Camera decides: the camera focuses by itself, on the bird's eye if its subject detection is on "
-            "(Z50II menu: AF-area mode = Auto-area, Subject detection = Animals).\n"
-            "Centre / Upper part: this program aims the AF point at the detected box. The detector finds birds, "
-            "not eyes, and cannot tell which end is the head: use these only if the camera's own detection is not available.")
-        act.body.addWidget(QLabel("Focus on the bird"))
-        act.body.addWidget(self.bird_focus)
-        hint = QLabel("The eye is chosen by the camera: set its AF-area mode to Auto-area and subject detection to Animals.")
-        hint.setObjectName("muted")
-        hint.setWordWrap(True)
-        act.body.addWidget(hint)
+        self.bird_af_chk = QCheckBox("Autofocus on the bird")
+        self.bird_af_chk.setChecked(True)
+        self.bird_af_chk.setToolTip(
+            "On: before EVERY picture the camera is told to focus at the centre of the bird's detection box, following the bird "
+            "between the pictures of a series.\nOff: no automatic focus at all; click on the live view to choose the focus point "
+            "yourself while the pictures are taken. (The detector finds birds, not eyes: the centre of the box is not the eye.)")
+        self.bird_af_hint = QLabel("")
+        self.bird_af_hint.setObjectName("muted")
+        self.bird_af_hint.setWordWrap(True)
+        act.body.addWidget(self.bird_af_chk)
+        act.body.addWidget(self.bird_af_hint)
         self.bird_shoot_chk = QCheckBox("Take a picture")
         self.bird_shoot_chk.setChecked(True)
         self.bird_shots = QSpinBox()
@@ -611,6 +610,8 @@ class MainWindow(QMainWindow):
         for w in (self.bird_conf, self.bird_area, self.bird_confirm, self.bird_cool):
             w.valueChanged.connect(lambda _=None: self._apply_bird_cfg())
         self.birds.detections.connect(self.view.set_birds)
+        self.birds.detections.connect(self._on_bird_boxes)
+        self.bird_af_chk.toggled.connect(self._update_bird_af_hint)
         self.birds.triggered.connect(self._on_bird)
         self.birds.error.connect(self._on_bird_error)
         self.birds.status.connect(lambda t: (self.bird_status.setText(t), self.vf.update_birds()))
@@ -634,7 +635,9 @@ class MainWindow(QMainWindow):
         self.bird_cool.setValue(int(q.value("bird_cool", 20)))
         self.bird_sound_chk.setChecked(str(q.value("bird_sound", "true")).lower() == "true")
         self.bird_sound_file = str(q.value("bird_sound_file", ""))
-        self.bird_focus.setCurrentIndex(max(0, self.bird_focus.findData(q.value("bird_focus", "camera"))))
+        old = str(q.value("bird_focus", "camera"))                       # older versions had a combo: "off" meant no automatic focus
+        self.bird_af_chk.setChecked(str(q.value("bird_af", "false" if old == "off" else "true")).lower() == "true")
+        self._update_bird_af_hint()
         self.bird_shoot_chk.setChecked(str(q.value("bird_shoot", "true")).lower() == "true")
         self.bird_shots.setValue(int(q.value("bird_shots", 1)))
         self.bird_box_chk.setChecked(str(q.value("bird_box", "true")).lower() == "true")
@@ -659,7 +662,7 @@ class MainWindow(QMainWindow):
         q.setValue("bird_cool", self.bird_cool.value())
         q.setValue("bird_sound", self.bird_sound_chk.isChecked())
         q.setValue("bird_sound_file", self.bird_sound_file)
-        q.setValue("bird_focus", self.bird_focus.currentData())
+        q.setValue("bird_af", self.bird_af_chk.isChecked())
         q.setValue("bird_shoot", self.bird_shoot_chk.isChecked())
         q.setValue("bird_shots", self.bird_shots.value())
         q.setValue("bird_box", self.bird_box_chk.isChecked())
@@ -735,6 +738,7 @@ class MainWindow(QMainWindow):
 
     def _on_disconnected(self, reason: str) -> None:
         self.set_viewfinder(False)
+        self._bird_series, self._bird_wait = 0, False
         self.bird_chk.setChecked(False)
         self.connecting = False
         self.shooting = False
@@ -811,6 +815,7 @@ class MainWindow(QMainWindow):
         return "Timelapse" if self.tl.running else ("Live" if self.live_btn.isChecked() else "Ready")
 
     def _on_captured(self, path: str) -> None:
+        self._bird_shot_done()
         if path:
             self.shots.append(path)
             self._add_thumb(path)
@@ -821,6 +826,7 @@ class MainWindow(QMainWindow):
             self.tl.shot_done()
 
     def _on_failed(self) -> None:
+        self._bird_shot_done()
         if self.tl.running:
             self.tl.shot_failed()
 
@@ -874,6 +880,8 @@ class MainWindow(QMainWindow):
             return
         self.view.mark_focus(nx, ny)
         self.cam.focus_at(nx, ny)
+        if self.bird_chk.isChecked() and not self.bird_af_chk.isChecked():
+            self.view.set_focus_pin(nx, ny)               # your choice stays marked: the bird pictures use it
 
     def autofocus(self) -> None:
         if self.connected and not self.shooting:
@@ -907,7 +915,7 @@ class MainWindow(QMainWindow):
     def _bird_cfg(self) -> BirdConfig:
         return BirdConfig(conf=self.bird_conf.value() / 100, min_area=self.bird_area.value() / 100, confirm=self.bird_confirm.value(),
                           cooldown=float(self.bird_cool.value()), sound=self.bird_sound_chk.isChecked(), sound_file=self.bird_sound_file,
-                          focus=self.bird_focus.currentData(), shoot=self.bird_shoot_chk.isChecked(), shots=self.bird_shots.value(),
+                          af=self.bird_af_chk.isChecked(), shoot=self.bird_shoot_chk.isChecked(), shots=self.bird_shots.value(),
                           folder=self.bird_dir, draw_boxes=self.bird_box_chk.isChecked())
 
     def _apply_bird_cfg(self) -> None:
@@ -938,6 +946,8 @@ class MainWindow(QMainWindow):
 
     def _toggle_birds(self, on: bool) -> None:
         if not on:
+            self._bird_series, self._bird_wait = 0, False
+            self.view.set_focus_pin(None)
             self.birds.stop()
             self.sleep_guard.release()
             self.bird_status.setText("Off")
@@ -1021,19 +1031,57 @@ class MainWindow(QMainWindow):
             sound.play(cfg.sound_file)
         if not self.connected:
             return
-        if self.shooting or self._self_timer.isActive():
+        if self.shooting or self._self_timer.isActive() or self._bird_series:
             self.console.append("bird detected while the camera was busy: focus / picture skipped", "msg")
             return
-        if cfg.focus != "off":
-            pt = focus_point(det, cfg.focus)
-            if pt is None:
-                self.cam.autofocus()
-            else:
-                self.view.mark_focus(*pt)
-                self.cam.focus_at(*pt)
-        if cfg.shoot:
+        if cfg.shoot and cfg.af:                          # one picture at a time, refocusing on the bird's CURRENT box before each
+            self._bird_series, self._bird_seed = cfg.shots, det
+            self._bird_next_shot()
+        elif cfg.shoot:                                   # hands off the focus: whatever was chosen on the camera or by hand stays
             for _ in range(cfg.shots):
                 self.cam.capture(self._dest())            # the camera's own saving rules (download or card) apply here
+        elif cfg.af:
+            self._bird_focus(det)
+
+    # ---- focusing on the bird
+    def _on_bird_boxes(self, dets) -> None:
+        """Remember where the bird is NOW (the watcher reports every analysed frame), for the next focus."""
+        c = self._bird_cfg()
+        ok = [d for d in dets if d.score >= c.conf and d.area >= c.min_area]
+        self._bird_latest = (time.monotonic(), max(ok, key=lambda d: d.score)) if ok else self._bird_latest
+
+    def _bird_point(self, fallback) -> tuple[float, float]:
+        """Centre of the bird's box: from the latest frame if it is recent, else from the detection that started this."""
+        if self._bird_latest and time.monotonic() - self._bird_latest[0] <= 1.5:
+            return self._bird_latest[1].center
+        return fallback.center
+
+    def _bird_focus(self, fallback) -> None:
+        pt = self._bird_point(fallback)
+        self.view.mark_focus(*pt)
+        self.cam.focus_at(*pt)
+
+    def _bird_next_shot(self) -> None:
+        if self._bird_series <= 0 or not self.connected or not self.bird_chk.isChecked():
+            self._bird_series, self._bird_wait = 0, False
+            return
+        self._bird_series -= 1
+        self._bird_wait = True
+        self._bird_focus(self._bird_seed)
+        self.cam.capture(self._dest())
+
+    def _bird_shot_done(self) -> None:
+        if self._bird_wait:
+            self._bird_wait = False
+            QTimer.singleShot(0, self._bird_next_shot)
+
+    def _update_bird_af_hint(self, *_a) -> None:
+        on = self.bird_af_chk.isChecked()
+        self.bird_af_hint.setText("The camera is told to focus at the centre of the bird's box before every picture." if on else
+                                  "No automatic focus. Click on the live view to choose the focus point yourself "
+                                  "(“Click to focus” must be on); the pictures keep it.")
+        if on:
+            self.view.set_focus_pin(None)
 
     def choose_dir(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Destination folder", self.save_dir)

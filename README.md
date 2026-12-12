@@ -215,8 +215,11 @@ It exists only in the desktop app (not in the web interface, not on the Pi).
    * **always** a JPEG of the live view frame with **date and time** written on it (and the bird's box and certainty, optional) is saved in the *Detection pictures folder*
      (default `~/Pictures/CameraDeck/Birds`, one file per detection, never overwritten), **whatever the settings for the camera's pictures are**;
    * **Sound alarm** (built-in two-tone chirp, or your own WAV); plays through `paplay` / `pw-play` / `aplay` / `afplay` / Windows, else the system beep;
-   * **Focus on the bird**: *Camera decides* sends an autofocus and lets the camera choose, on the eye if its subject detection is on (Z50II: AF-area mode **Auto-area**,
-     subject detection **Animals**); *Centre of the bird* / *Upper part of the box* aim the AF point at the detected box;
+   * **Autofocus on the bird** (a checkbox, on by default): before **every** picture the camera is told to focus at the **centre of the bird's detection box**. In a series of
+     several pictures it refocuses before each one, at the box as it is *then* (the bird may have moved), not at where it was when the series started. The detector finds birds, not
+     eyes, so the centre of the box is not the eye. With the box **unchecked** the program sends no focus command at all: click on the live view to choose the focus point yourself
+     while the pictures are taken ("Click to focus" must be on). The point you click stays marked with a dashed box and is kept by the camera for the next pictures;
+     the marker goes away when you tick the option again or stop the watch;
    * **Take a picture** (1-10 shots), with the same destination rules as the Shoot button (download or card).
 5. If the camera is busy (shooting, self-timer) the focus and picture are skipped but the detection picture is still saved.
 6. **The computer is kept awake while the watch is on** (no idle suspend; the screen may still blank or lock): the app holds an inhibit lock
@@ -225,7 +228,7 @@ It exists only in the desktop app (not in the web interface, not on the Pi).
    set the camera's power-off delay / live view time limit to "no limit".
 
 **Limits, plainly.** The detector (COCO class "bird") finds a bird and a box; it does **not** find the eye, and it does not know which end of a perched bird is the head.
-Real eye focus therefore comes from the camera's own subject detection; the "centre" and "upper part" options are approximations. The detection picture is the
+Focus at the centre of the box is an approximation; for the eye you would have to rely on the camera's own subject detection (not available through this program: see below). The detection picture is the
 live view frame (about 1 MP), not the full-resolution photo. Small songbirds far from the lens may fall below the detector's reach: lower *Minimum size* and
 *Minimum certainty* at the price of false alarms. Test photos for the automated tests go in `tests/data/` (see the README there).
 **Not yet tried with the real camera.**

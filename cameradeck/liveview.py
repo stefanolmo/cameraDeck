@@ -91,6 +91,7 @@ class LiveView(QWidget):
         self.placeholder = "Live view off"
         self.click_to_focus = True
         self.focus_mark: tuple[float, float, float] | None = None    # (x, y, deadline) of the last touch-AF request
+        self.focus_pin: tuple[float, float] | None = None     # focus point chosen by hand while the bird watch runs, kept on screen
         self.hud_mode = False                 # viewfinder mode: the HUD widgets carry the fps, the histogram moves to the top centre
         self.birds: list[tuple[float, float, float, float, float]] = []   # (x1, y1, x2, y2, score) of the birds in the latest analysed frame
         self._birds_until = 0.0
@@ -173,6 +174,11 @@ class LiveView(QWidget):
         if dets:
             QTimer.singleShot(1300, self.update)
 
+    def set_focus_pin(self, nx: float | None, ny: float | None = None) -> None:
+        """Keep a marker where the user chose the focus (None clears it)."""
+        self.focus_pin = None if nx is None else (nx, ny)
+        self.update()
+
     def set_click_to_focus(self, on: bool) -> None:
         self.click_to_focus = on
         self.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
@@ -198,6 +204,7 @@ class LiveView(QWidget):
                                                   s.height() / self.image.height() * self._peak_img.height()))
         self._paint_grid(p, v)
         self._paint_focus_mark(p)
+        self._paint_pin(p)
         self._paint_birds(p)
         self._paint_info(p, v)
 
@@ -230,6 +237,19 @@ class LiveView(QWidget):
                 continue
             p.drawRect(QRectF(a, b))
             p.drawText(QPointF(a.x() + 4, a.y() + 15), f"bird {score * 100:.0f}%")
+        p.restore()
+
+    def _paint_pin(self, p: QPainter) -> None:
+        pt = self.image_to_widget(*self.focus_pin) if self.focus_pin else None
+        if pt is None:
+            return
+        p.save()
+        p.setPen(QPen(QColor(theme.WARN), 1.6, Qt.DashLine))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(pt.x() - 22, pt.y() - 18, 44, 36))
+        p.setPen(QPen(QColor(theme.WARN), 1.6))
+        p.drawLine(QPointF(pt.x() - 5, pt.y()), QPointF(pt.x() + 5, pt.y()))
+        p.drawLine(QPointF(pt.x(), pt.y() - 5), QPointF(pt.x(), pt.y() + 5))
         p.restore()
 
     def _paint_focus_mark(self, p: QPainter) -> None:

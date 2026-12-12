@@ -90,9 +90,11 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] `pip install onnxruntime` e "Download detection model" funzionano sul tuo PC; il riquadro verde compare sugli uccelli nel live view (anche solo inquadrando una foto o uno schermo)
 - [ ] Con uccelli veri a distanza reale: quanto piccolo può essere perché lo riconosca (regola "Minimum size")? Falsi allarmi (foglie, rami, ombre)?
 - [ ] Velocità: la finestra resta fluida con il rilevamento acceso (6 analisi al secondo); CPU del PC
-- [ ] "Camera decides": la Z50II, con AF-area **Auto-area** e rilevamento soggetto **Animali** (menu della camera), mette a fuoco sull'occhio quando ricevere `autofocusdrive` da remoto? **Non so se il comando PTP usa il rilevamento soggetto**
-- [ ] "Centre of the bird": il punto AF cade sull'uccello (la mappatura è la stessa del click-AF, griglia 6000x4000)
-- [ ] "Upper part of the box": stima grossolana, inaffidabile per un uccello di profilo (la testa è a un'estremità): confermare se serve o toglierla
+- [ ] **"Autofocus on the bird" attivo:** il punto AF cade al centro del riquadro dell'uccello (stessa mappatura del click-AF, griglia 6000x4000) e la camera mette a fuoco lì prima di OGNI foto
+- [ ] Serie di più foto: il fuoco segue l'uccello che si sposta tra una foto e l'altra (il punto cambia a ogni foto); quanto tempo aggiunge ogni messa a fuoco
+- [ ] Il centro del riquadro non è l'occhio: valutare sulle foto vere se la nitidezza sul soggetto basta, o se serve altro (la "camera decide" con rilevamento soggetto è stata tolta: non so se funzionasse da remoto)
+- [ ] **Opzione disattivata:** il programma non manda nessun comando di fuoco; un clic sul live view sceglie il punto e resta segnato (riquadro tratteggiato); le foto del rilevamento usano quel punto
+- [ ] Con l'opzione disattivata la camera, allo scatto, rimette a fuoco nel punto scelto da te (comportamento dell'AF della camera): confermare
 - [ ] Sequenza allarme, fuoco, scatto: tempi reali, e se la messa a fuoco ha finito prima dello scatto
 - [ ] Scatti multipli (1-10): la camera li regge senza errori
 - [ ] L'immagine di rilevamento ha data e ora leggibili ed è salvata anche con "Download pictures" spento; cartella e nomi `bird_AAAAMMGG_HHMMSS_mmm.jpg`
