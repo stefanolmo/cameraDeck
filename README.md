@@ -215,9 +215,10 @@ It exists only in the desktop app (not in the web interface, not on the Pi).
    * **always** a JPEG of the live view frame with **date and time** written on it (and the bird's box and certainty, optional) is saved in the *Detection pictures folder*
      (default `~/Pictures/CameraDeck/Birds`, one file per detection, never overwritten), **whatever the settings for the camera's pictures are**;
    * **Sound alarm** (built-in two-tone chirp, or your own WAV); plays through `paplay` / `pw-play` / `aplay` / `afplay` / Windows, else the system beep;
-   * **Autofocus on the bird** (a checkbox, on by default): before **every** picture the camera is told to focus at the **centre of the bird's detection box**. In a series of
-     several pictures it refocuses before each one, at the box as it is *then* (the bird may have moved), not at where it was when the series started. The detector finds birds, not
-     eyes, so the centre of the box is not the eye. With the box **unchecked** the program sends no focus command at all: click on the live view to choose the focus point yourself
+   * **Autofocus on the bird** (a checkbox, on by default): the camera is told to focus before **every** picture, and in a series it refocuses before each one. Two ways:
+     **Centre of the bird's box** aims the AF point at the middle of the box as it is *then* (the bird may have moved); **Camera decides** sends only the autofocus command, with no
+     area, for a camera set to search and focus on the eye by itself (Z50II: AF-area mode **Auto-area**, subject detection **Animals**). The detector finds birds, not eyes, so the
+     centre of the box is not the eye. With the checkbox **unchecked** the program sends no focus command at all: click on the live view to choose the focus point yourself
      while the pictures are taken ("Click to focus" must be on). The point you click stays marked with a dashed box and is kept by the camera for the next pictures;
      the marker goes away when you tick the option again or stop the watch;
    * **Take a picture** (1-10 shots), with the same destination rules as the Shoot button (download or card).

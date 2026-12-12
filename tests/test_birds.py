@@ -590,3 +590,48 @@ def test_old_preferences_with_the_focus_combo_are_understood(tmp_path):
     w2 = MainWindow(QSettings(str(tmp_path / "old2.ini"), QSettings.IniFormat))
     assert w2.bird_af_chk.isChecked()
     w2.close()
+
+
+def test_camera_decides_mode_sends_only_the_autofocus_command_before_every_picture(win):
+    calls = []
+    _fake_camera(win, calls)
+    win.bird_af_mode.setCurrentIndex(win.bird_af_mode.findData("camera"))
+    win.bird_sound_chk.setChecked(False)
+    win.bird_shots.setValue(3)
+    win.bird_cool.setValue(600)
+    win.bird_chk.setChecked(True)
+    assert pump(lambda: sum(1 for c in calls if c != "autofocus" and c[0] == "capture") == 3, timeout=10)
+    assert calls[:6] == ["autofocus", ("capture", win._dest())] * 3                 # no focus point at all: the camera chooses
+    assert not [c for c in calls if c != "autofocus" and c[0] == "focus_at"]
+    win.bird_chk.setChecked(False)
+    calls.clear()
+    win.bird_shoot_chk.setChecked(False)                                            # focus only
+    win.bird_chk.setChecked(True)
+    assert pump(lambda: "autofocus" in calls, timeout=10) and not [c for c in calls if c != "autofocus" and c[0] == "capture"]
+    win.bird_chk.setChecked(False)
+
+
+def test_the_focus_mode_choice_follows_the_autofocus_checkbox_and_the_hint_follows_both(win):
+    assert win.bird_af_chk.isChecked() and win.bird_af_mode.isEnabled() and win.bird_af_mode.currentData() == "center"
+    assert "centre" in win.bird_af_hint.text()
+    win.bird_af_mode.setCurrentIndex(win.bird_af_mode.findData("camera"))
+    assert "picks the subject itself" in win.bird_af_hint.text() and "Animals" in win.bird_af_hint.text()
+    win.bird_af_chk.setChecked(False)
+    assert not win.bird_af_mode.isEnabled() and "Click on the live view" in win.bird_af_hint.text()
+
+
+def test_focus_mode_is_remembered_and_old_settings_map_to_it(tmp_path):
+    qs = QSettings(str(tmp_path / "m.ini"), QSettings.IniFormat)
+    w = MainWindow(qs)
+    w.bird_af_mode.setCurrentIndex(w.bird_af_mode.findData("camera"))
+    w._save_prefs()
+    w.close()
+    w2 = MainWindow(QSettings(str(tmp_path / "m.ini"), QSettings.IniFormat))
+    assert w2.bird_af_mode.currentData() == "camera" and w2.bird_af_chk.isChecked()
+    w2.close()
+    old = QSettings(str(tmp_path / "o.ini"), QSettings.IniFormat)
+    old.setValue("bird_focus", "camera")                       # the very first combo: "camera decides"
+    old.sync()
+    w3 = MainWindow(QSettings(str(tmp_path / "o.ini"), QSettings.IniFormat))
+    assert w3.bird_af_chk.isChecked() and w3.bird_af_mode.currentData() == "camera"
+    w3.close()

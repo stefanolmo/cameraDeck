@@ -91,6 +91,7 @@ ma **non ancora confermato su Z50II + Raspberry Pi 3A+**. Spunta e annota l'esit
 - [ ] Con uccelli veri a distanza reale: quanto piccolo può essere perché lo riconosca (regola "Minimum size")? Falsi allarmi (foglie, rami, ombre)?
 - [ ] Velocità: la finestra resta fluida con il rilevamento acceso (6 analisi al secondo); CPU del PC
 - [ ] **"Autofocus on the bird" attivo:** il punto AF cade al centro del riquadro dell'uccello (stessa mappatura del click-AF, griglia 6000x4000) e la camera mette a fuoco lì prima di OGNI foto
+- [ ] **"Camera decides" (solo autofocus, nessuna area):** con la camera su AF-area Auto e rilevamento Animali, il comando di messa a fuoco ricevuto dal PC porta il fuoco sull'occhio? **Non so se la Z50II usa il rilevamento soggetto quando l'AF viene comandato dal PC**; se non lo usa, questa modalità metterà a fuoco al centro o dove decide la camera
 - [ ] Serie di più foto: il fuoco segue l'uccello che si sposta tra una foto e l'altra (il punto cambia a ogni foto); quanto tempo aggiunge ogni messa a fuoco
 - [ ] Il centro del riquadro non è l'occhio: valutare sulle foto vere se la nitidezza sul soggetto basta, o se serve altro (la "camera decide" con rilevamento soggetto è stata tolta: non so se funzionasse da remoto)
 - [ ] **Opzione disattivata:** il programma non manda nessun comando di fuoco; un clic sul live view sceglie il punto e resta segnato (riquadro tratteggiato); le foto del rilevamento usano quel punto

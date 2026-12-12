@@ -32,6 +32,7 @@ DEFAULT_BRIDGE = "raspberrypi.local:8080"
 NAV = [("capture", "Capture", "camera"), ("exposure", "Exposure", "sliders"), ("timelapse", "Timelapse", "clock"),
        ("bracket", "Bracketing", "layers"), ("birds", "Birds", "bird")]          # sidebar: one page of controls each
 NEEDS_CAMERA = ("exposure", "timelapse", "bracket", "birds")
+BIRD_AF_MODES = [("Centre of the bird's box", "center"), ("Camera decides (autofocus only, no area)", "camera")]
 ROWS = [("shutter", "Shutter"), ("aperture", "Aperture"), ("iso", "ISO"), ("expcomp", "Exp. comp."),
         ("wb", "White balance"), ("quality", "Quality"), ("focusmode", "Focus mode"), ("program", "Mode")]
 
@@ -497,10 +498,18 @@ class MainWindow(QMainWindow):
             "On: before EVERY picture the camera is told to focus at the centre of the bird's detection box, following the bird "
             "between the pictures of a series.\nOff: no automatic focus at all; click on the live view to choose the focus point "
             "yourself while the pictures are taken. (The detector finds birds, not eyes: the centre of the box is not the eye.)")
+        self.bird_af_mode = QComboBox()
+        for label, data in BIRD_AF_MODES:
+            self.bird_af_mode.addItem(label, data)
+        self.bird_af_mode.setToolTip(
+            "Centre of the box: the AF point is aimed at the middle of the detected bird (the detector finds birds, not eyes).\n"
+            "Camera decides: only the autofocus command is sent, with no area. Use it when the camera itself is set to search and focus "
+            "on the eye (Z50II menu: AF-area mode = Auto-area, subject detection = Animals).")
         self.bird_af_hint = QLabel("")
         self.bird_af_hint.setObjectName("muted")
         self.bird_af_hint.setWordWrap(True)
         act.body.addWidget(self.bird_af_chk)
+        act.body.addWidget(self.bird_af_mode)
         act.body.addWidget(self.bird_af_hint)
         self.bird_shoot_chk = QCheckBox("Take a picture")
         self.bird_shoot_chk.setChecked(True)
@@ -612,6 +621,7 @@ class MainWindow(QMainWindow):
         self.birds.detections.connect(self.view.set_birds)
         self.birds.detections.connect(self._on_bird_boxes)
         self.bird_af_chk.toggled.connect(self._update_bird_af_hint)
+        self.bird_af_mode.currentIndexChanged.connect(self._update_bird_af_hint)
         self.birds.triggered.connect(self._on_bird)
         self.birds.error.connect(self._on_bird_error)
         self.birds.status.connect(lambda t: (self.bird_status.setText(t), self.vf.update_birds()))
@@ -635,8 +645,9 @@ class MainWindow(QMainWindow):
         self.bird_cool.setValue(int(q.value("bird_cool", 20)))
         self.bird_sound_chk.setChecked(str(q.value("bird_sound", "true")).lower() == "true")
         self.bird_sound_file = str(q.value("bird_sound_file", ""))
-        old = str(q.value("bird_focus", "camera"))                       # older versions had a combo: "off" meant no automatic focus
+        old = str(q.value("bird_focus", ""))                             # older versions had a combo: "off" meant no automatic focus
         self.bird_af_chk.setChecked(str(q.value("bird_af", "false" if old == "off" else "true")).lower() == "true")
+        self.bird_af_mode.setCurrentIndex(max(0, self.bird_af_mode.findData(q.value("bird_af_mode", "camera" if old == "camera" else "center"))))
         self._update_bird_af_hint()
         self.bird_shoot_chk.setChecked(str(q.value("bird_shoot", "true")).lower() == "true")
         self.bird_shots.setValue(int(q.value("bird_shots", 1)))
@@ -663,6 +674,7 @@ class MainWindow(QMainWindow):
         q.setValue("bird_sound", self.bird_sound_chk.isChecked())
         q.setValue("bird_sound_file", self.bird_sound_file)
         q.setValue("bird_af", self.bird_af_chk.isChecked())
+        q.setValue("bird_af_mode", self.bird_af_mode.currentData())
         q.setValue("bird_shoot", self.bird_shoot_chk.isChecked())
         q.setValue("bird_shots", self.bird_shots.value())
         q.setValue("bird_box", self.bird_box_chk.isChecked())
@@ -915,7 +927,7 @@ class MainWindow(QMainWindow):
     def _bird_cfg(self) -> BirdConfig:
         return BirdConfig(conf=self.bird_conf.value() / 100, min_area=self.bird_area.value() / 100, confirm=self.bird_confirm.value(),
                           cooldown=float(self.bird_cool.value()), sound=self.bird_sound_chk.isChecked(), sound_file=self.bird_sound_file,
-                          af=self.bird_af_chk.isChecked(), shoot=self.bird_shoot_chk.isChecked(), shots=self.bird_shots.value(),
+                          af=self.bird_af_chk.isChecked(), af_mode=self.bird_af_mode.currentData(), shoot=self.bird_shoot_chk.isChecked(), shots=self.bird_shots.value(),
                           folder=self.bird_dir, draw_boxes=self.bird_box_chk.isChecked())
 
     def _apply_bird_cfg(self) -> None:
@@ -1057,6 +1069,9 @@ class MainWindow(QMainWindow):
         return fallback.center
 
     def _bird_focus(self, fallback) -> None:
+        if self.bird_af_mode.currentData() == "camera":   # no area: the camera chooses the subject (and the eye) by itself
+            self.cam.autofocus()
+            return
         pt = self._bird_point(fallback)
         self.view.mark_focus(*pt)
         self.cam.focus_at(*pt)
@@ -1077,9 +1092,13 @@ class MainWindow(QMainWindow):
 
     def _update_bird_af_hint(self, *_a) -> None:
         on = self.bird_af_chk.isChecked()
-        self.bird_af_hint.setText("The camera is told to focus at the centre of the bird's box before every picture." if on else
-                                  "No automatic focus. Click on the live view to choose the focus point yourself "
-                                  "(“Click to focus” must be on); the pictures keep it.")
+        self.bird_af_mode.setEnabled(on)
+        cam_mode = self.bird_af_mode.currentData() == "camera"
+        self.bird_af_hint.setText(
+            ("The camera is told to autofocus before every picture and picks the subject itself: set its AF-area mode to Auto-area "
+             "and subject detection to Animals for the eye." if cam_mode else
+             "The camera is told to focus at the centre of the bird's box before every picture.") if on else
+            "No automatic focus. Click on the live view to choose the focus point yourself (“Click to focus” must be on); the pictures keep it.")
         if on:
             self.view.set_focus_pin(None)
 

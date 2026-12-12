@@ -26,7 +26,8 @@ class BirdConfig:
     cooldown: float = 20.0               # seconds of silence after a trigger
     sound: bool = True
     sound_file: str = ""                 # "" = the built-in alarm
-    af: bool = True                      # focus at the centre of the bird's box before EVERY picture; off = hands off, the user chooses
+    af: bool = True                      # focus before EVERY picture; off = hands off, the user chooses
+    af_mode: str = "center"              # "center": aim at the centre of the bird's box; "camera": just autofocus, the camera picks the subject
     shoot: bool = True
     shots: int = 1
     folder: str = ""                     # where the date/time stamped detection pictures go
