@@ -400,6 +400,8 @@ def test_dialog_shows_why_a_switch_failed_and_becomes_usable_again(monkeypatch):
     assert pump(lambda: "could NOT join" in dlg.note.text())
     assert "Secrets were required" in dlg.note.text() and "previous network" in dlg.note.text()
     assert pump(lambda: dlg.add_btn.isEnabled() and dlg.refresh_btn.isEnabled() and not dlg._switched)      # not stuck "switching"
+    pump(lambda: False, timeout=0.6)                    # the list refresh that follows must not wipe the reason
+    assert "Secrets were required" in dlg.note.text()
     dlg.close()
 
 

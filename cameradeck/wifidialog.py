@@ -156,6 +156,7 @@ class WifiDialog(QDialog):
         self._busy = False
         self._adding = False                                # a network is being saved (independent of a list refresh in flight)
         self._switched = False
+        self._failure = ""                                  # why the last switch failed; stays visible until the next scan/switch
         self._closing = False
 
         self.current = QLabel("Reading the Pi's networks…")
@@ -232,6 +233,7 @@ class WifiDialog(QDialog):
         self._busy = True
         self.refresh_btn.setEnabled(False)
         if rescan:
+            self._failure = ""
             self.note.setText("Scanning…")
 
         def work():
@@ -250,8 +252,8 @@ class WifiDialog(QDialog):
         self._nets = list(data.get("networks", []))
         cur = data.get("current") or ""
         self.current.setText(f"The Pi is on <b>{cur}</b>" if cur else "The Pi is not on a Wi-Fi network")
-        self.note.setText("Saved networks are used automatically when they are in range. Switching drops this connection: "
-                          "put the PC on the same network, then press Connect again.")
+        self.note.setText(self._failure or "Saved networks are used automatically when they are in range. Switching drops this "
+                          "connection: put the PC on the same network, then press Connect again.")
         keep = self.selected_ssid()
         self.table.setRowCount(0)
         order = sorted(self._nets, key=lambda n: (not n.get("active"), not n.get("visible", True), -int(n.get("signal", 0))))
@@ -316,6 +318,7 @@ class WifiDialog(QDialog):
                                 "If the Pi cannot join (wrong password, out of range) it returns to the previous network.\n\nContinue?"
                                 ) != QMessageBox.Yes:
             return
+        self._failure = ""
         self._busy = True
         self.connect_btn.setEnabled(False)
         self.add_btn.setEnabled(False)
@@ -355,10 +358,11 @@ class WifiDialog(QDialog):
         self.add_btn.setEnabled(True)
         self.refresh_btn.setEnabled(True)
         self._timer.start()
+        self._failure = (f"The Pi could NOT join “{ssid}”: {msg}. It stayed on, or went back to, its previous network. "
+                         "Check the name and password, that the network is in range, and that it is WPA/WPA2 (not WPA3-only or "
+                         "enterprise).")                    # kept: the refresh below would otherwise overwrite it with the generic hint
+        self.note.setText(self._failure)
         self.refresh(rescan=False)
-        self.note.setText(f"The Pi could NOT join “{ssid}”: {msg}. It stayed on, or went back to, its previous network. "
-                          "Check the name and password, that the network is in range, and that it is WPA/WPA2 (not WPA3-only or "
-                          "enterprise).")
 
     # ---------------------------------------------------------------------------------------------- adding a network
     def _ask_new_network(self) -> dict | None:
