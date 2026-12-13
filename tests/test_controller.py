@@ -127,3 +127,16 @@ def test_touch_focus_command(ctl):
     ctl.focus_at(2.0, 0.5)                                       # invalid: reported, link stays up
     assert pump(lambda: any("outside the image" in t for t, k in ctl.log["msgs"] if k == "error"))
     assert ctl.is_connected and made[0].af_point == (0.3, 0.6)
+
+
+def test_battery_is_refreshed_during_live_view(ctl, monkeypatch):
+    """Live view never idles, so the idle heartbeat never runs: the battery level must be polled on its own."""
+    import cameradeck.controller as mod
+    monkeypatch.setattr(mod, "BATTERY_POLL_S", 0.2)
+    sims = []
+    ctl.connect_camera(lambda: sims.append(SimulatedCamera(fps=200)) or sims[-1])
+    assert pump(lambda: ctl.is_connected and ctl.log["settings"])
+    assert ctl.log["settings"]["battery"].value == "87%"
+    ctl.set_live_view(True)
+    sims[0].values["battery"] = "63%"
+    assert pump(lambda: ctl.log["settings"]["battery"].value == "63%")

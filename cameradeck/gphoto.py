@@ -220,6 +220,12 @@ class GPhotoCamera(CameraBackend):
             raise CameraLost("the camera does not answer any query")
         return out
 
+    def get_battery(self):
+        self._need()
+        name = self._names.get("battery")
+        r = self._read(name) if name else None
+        return Setting("battery", r[0], r[1], readonly=True) if r else None
+
     def set_setting(self, key: str, value: str) -> None:
         cam = self._need()
         name = self._names.get(key)

@@ -86,6 +86,10 @@ class CameraBackend(abc.ABC):
     @abc.abstractmethod
     def autofocus(self) -> None: ...
 
+    def get_battery(self) -> "Setting | None":
+        """Just the battery level (cheap enough to poll during live view); backends may override with a single query."""
+        return self.get_settings().get("battery")
+
     def set_live_view(self, on: bool) -> None:
         """Hook for cameras that must be told to start/stop the live view stream."""
 

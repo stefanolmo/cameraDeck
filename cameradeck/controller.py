@@ -18,6 +18,7 @@ from .backend import CameraBackend, CameraError, nearest_choice, parse_number
 MAX_PREVIEW_ERRORS = 4         # consecutive failed frames before the link is considered lost
 RECONNECT_TRIES = 3
 HEARTBEAT_S = 3.0
+BATTERY_POLL_S = 30.0          # live view never idles, so the heartbeat never runs: read the battery on its own
 
 
 class CameraController(QObject):
@@ -31,6 +32,8 @@ class CameraController(QObject):
     message = Signal(str, str)            # text, kind: info | error | msg | tx
     live_changed = Signal(bool)
     fps = Signal(float)
+
+    _last_settings = None
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -104,6 +107,7 @@ class CameraController(QObject):
         errors = 0
         n, t_fps = 0, time.monotonic()
         last_poll = time.monotonic()
+        last_batt = time.monotonic()
         bad_reconnects = 0
         try:
             while True:
@@ -138,6 +142,9 @@ class CameraController(QObject):
                                 reason = "connection lost"
                                 break
                     continue
+                if time.monotonic() - last_batt >= BATTERY_POLL_S:
+                    last_batt = time.monotonic()
+                    self._poll_battery()
                 try:
                     data = self._backend.preview()
                     img = QImage.fromData(data)
@@ -188,9 +195,21 @@ class CameraController(QObject):
                 self._info(f"reconnect {i + 1}/{tries} failed: {e}", "error")
         return False
 
+    def _poll_battery(self) -> None:
+        try:
+            b = self._backend.get_battery()
+        except CameraError:
+            return                                              # the preview loop notices a dead link on its own
+        if b is not None and self._last_settings is not None:
+            cur = self._last_settings.get("battery")
+            if cur is None or cur.value != b.value:
+                self._last_settings = {**self._last_settings, "battery": b}
+                self.settings.emit(self._last_settings)
+
     def _push_settings(self) -> bool:
         try:
-            self.settings.emit(self._backend.get_settings())
+            self._last_settings = self._backend.get_settings()
+            self.settings.emit(self._last_settings)
             return True
         except CameraError as e:
             self._info(str(e), "error")
